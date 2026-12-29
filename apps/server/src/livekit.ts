@@ -114,7 +114,12 @@ export function createMedia(config: Config): Media {
       return info.egressId;
     },
     async egressState(egressId) {
-      const [info] = await egress.listEgress({ egressId });
+      const [info] = await egress.listEgress({ egressId }).catch((error: { code?: string }) => {
+        if (error.code !== 'not_found') throw error;
+        return [];
+      });
+      // 登记存在 Redis 里，它重启就没了，但合成可能还在跑、占着名额：让它停下，由调用方另起一次
+      if (!info) await stopEgress(egressId);
       const running = !!info && [EgressStatus.EGRESS_STARTING, EgressStatus.EGRESS_ACTIVE, EgressStatus.EGRESS_ENDING].includes(info.status);
       return { running, error: info?.error || undefined };
     },

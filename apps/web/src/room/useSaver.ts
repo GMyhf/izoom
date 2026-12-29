@@ -1,6 +1,6 @@
 import {
-  ParticipantEvent, RoomEvent, Track, VideoPresets, VideoQuality,
-  type LocalTrackPublication, type LocalVideoTrack, type RemoteTrack, type RemoteTrackPublication, type Room,
+  ParticipantEvent, Track, VideoPresets,
+  type LocalTrackPublication, type LocalVideoTrack, type Room,
 } from 'livekit-client';
 import { useEffect, useRef, useState } from 'react';
 import { createLoadGuard, isWeakHardware, shouldSave, type SaverSetting } from '../load-guard.ts';
@@ -32,7 +32,7 @@ async function lowerCamera(track: LocalVideoTrack, level: keyof typeof CAMERA): 
   await sender.setParameters(params);
 }
 
-/** 省电模式：电脑吃力时降低收发的画质，优先保证声音和页面能操作。返回现在是否开着 */
+/** 省电模式：电脑吃力时降低收发的画质，优先保证声音和页面能操作。返回现在是否开着；收的那一半由 Tile 处理 */
 export function useSaver(room: Room, setting: SaverSetting, sharing: boolean, onStrained: () => void): boolean {
   const [saving, setSaving] = useState(() => isSaving(setting));
   const latest = useRef(onStrained);
@@ -92,19 +92,6 @@ export function useSaver(room: Room, setting: SaverSetting, sharing: boolean, on
     me.on(ParticipantEvent.LocalTrackPublished, onPublished);
     return () => { me.off(ParticipantEvent.LocalTrackPublished, onPublished); };
   }, [room, saving, sharing]);
-
-  // 别人的摄像头也降一档；共享的屏幕保持清晰
-  useEffect(() => {
-    const quality = saving ? VideoQuality.MEDIUM : VideoQuality.HIGH;
-    const apply = (publication: RemoteTrackPublication) => {
-      if (publication.source === Track.Source.Camera) publication.setVideoQuality(quality);
-    };
-    for (const p of room.remoteParticipants.values()) for (const publication of p.trackPublications.values()) apply(publication);
-    if (!saving) return;
-    const onSubscribed = (_: RemoteTrack, publication: RemoteTrackPublication) => apply(publication);
-    room.on(RoomEvent.TrackSubscribed, onSubscribed);
-    return () => { room.off(RoomEvent.TrackSubscribed, onSubscribed); };
-  }, [room, saving]);
 
   return saving;
 }

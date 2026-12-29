@@ -88,7 +88,6 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
   const manager = isManager(meeting?.self.role ?? info.role);
   const handUp = !!meeting?.people.find((p) => p.identity === info.identity)?.handAt;
   const hands = useMemo(() => new Set(meeting?.people.filter((p) => p.handAt).map((p) => p.identity)), [meeting]);
-  const context = useMemo(() => ({ link, state: meeting, hands, reactions, send }), [link, meeting, hands, reactions, send]);
 
   useEffect(() => link.onEvent((event) => {
     if (event.type === 'ask-unmute') setAskedBy(event.from);
@@ -182,6 +181,7 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
   }, [rights.speak, rights.share]);
 
   const saving = useSaver(room, prefs.saver, sharing, () => notify('电脑有些吃力，已开启省电模式：画面质量降低，优先保证声音。可在视频设置里更改'));
+  const context = useMemo(() => ({ link, state: meeting, hands, reactions, saving, send }), [link, meeting, hands, reactions, saving, send]);
   const blur = prefs.blur && !saving;
   useEffect(() => {
     if (!saving) return;

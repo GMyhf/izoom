@@ -9,7 +9,7 @@ const config = loadConfig();
 const db = openDb(config.dbPath);
 const { app, program, minutes } = buildApp({
   db, media: createMedia(config), encoder: createEncoder(config.ffmpeg, (text) => app.log.warn(text)),
-  dataDir: config.dataDir, uplinkMbps: config.uplinkMbps, recordingDays: config.recordingDays, logger: true,
+  dataDir: config.dataDir, uplinkMbps: config.uplinkMbps, maxParticipants: config.maxParticipants, recordingDays: config.recordingDays, logger: true,
   llm: createOllama(config.ollamaUrl, config.minutesModel), internalKey: config.internalKey,
 });
 

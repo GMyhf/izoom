@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-自托管的会议与直播系统：LiveKit 负责媒体转发，其余自己实现。各功能的行为和设计理由写在 `README.md`，面向主持人的说明在 `docs/使用说明.md`，这里只写改代码时需要知道的事。
+自托管的会议与直播系统：LiveKit 负责媒体转发，其余自己实现。各功能的行为和设计理由写在 `README.md`，`docs/` 里有安装手册、使用说明、开发手册（含接口一览）和压力测试，这里只写改代码时需要知道的事。改了界面文字、命令或配置时，同步改 `docs/`。
 
 ## 两台机器
 
@@ -29,7 +29,7 @@ deploy/scripts/e2e-on-studio.sh captions                   # 参数相同，改�
 
 - 没有配置 lint。
 - `playwright` 的任何调用（包括 `--list`）都会先 SSH 到 Studio 读测试环境的地址，设了 `IZOOM_URL` 就不会。
-- `restart`、`load`、`public-path` 三组默认跳过，要用环境变量开启，见 README。
+- `restart`、`load`、`public-path` 三组默认跳过，要用环境变量开启，见 README。压力测试的方法和基准数据在 `docs/压力测试.md`。
 - 字幕进程的测试在 Studio 上跑：`cd workers/captions && .venv/bin/python -m unittest`。单个用例：`-m unittest test_captions.SegmenterTest`。
 - `npm run dev:server` 需要根目录有 `.env`，并能连上 LiveKit；`npm run dev:web` 把 `/api` 代理到本机 3100，`/rtc` 用 `LIVEKIT_DEV_URL` 指定。
 

@@ -3,9 +3,9 @@ import { readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import type { Recording, WatchResponse } from '@izoom/shared';
-import { COST, Gate } from '../src/bandwidth.ts';
+import { COST, Gate, meetingCost } from '../src/bandwidth.ts';
 import { parseSegments, selectSegments } from '../src/program.ts';
-import { Client, guest, settle, start, until } from './client.ts';
+import { Client, guest, joinAs, settle, start, until } from './client.ts';
 import { app, dataDir, db, disk, encoder, joinOk, media, newMeeting, login, post, program, webhook } from './helpers.ts';
 
 const playlist = (start: number, count: number, seconds = 2) => ['#EXTM3U', '#EXT-X-VERSION:4',
@@ -62,7 +62,7 @@ test('切片选择：不含按下录制之前的内容，结尾按时长截断',
 
 test('带宽闸门：先降清晰度，再排队，按先来后到放行，走掉的人不占位', () => {
   let now = 0;
-  const load = { participants: 2, viewers: 0 };
+  const load = { meetings: new Map([['a', 2]]), viewers: 0 };
   // 除去 2 位参会者，剩 5 Mbps 给观众：540p 最多 10 人
   const quality = new Gate(2 * COST.participant + 5, () => load);
   const low = (viewers: number) => { load.viewers = viewers; return quality.low; };
@@ -85,7 +85,17 @@ test('带宽闸门：先降清晰度，再排队，按先来后到放行，走�
   assert.equal(gate.request('c'), 1);
   now = 28_000;
   assert.equal(gate.request('c'), 0);
-  assert.equal(gate.participantFits(), false);
+  assert.equal(gate.participantFits('a'), false);
+});
+
+test('带宽估算：人越多每人收的越多，满一页后不再增加；默认上行装得下一场 30 人的会', () => {
+  assert.deepEqual([1, 2, 9].map((n) => meetingCost(n) / n), [1.5, 1.5, 1.5]);
+  const each = [12, 16, 30].map((n) => +(meetingCost(n) / n).toFixed(2));
+  assert.deepEqual(each, [1.87, 2.55, 2.55]);
+  const fits = (sizes: number[], viewers = 0) => new Gate(80, () => ({ meetings: new Map(sizes.map((n, i) => [String(i), n])), viewers })).participantFits('0');
+  assert.deepEqual([fits([29]), fits([31])], [true, false]);
+  assert.deepEqual([fits([15, 15]), fits([16, 15])], [true, true], '分成几场时各算各的');
+  assert.deepEqual([fits([29], 10), fits([29], 11)], [true, false], '观众也占同一条上行');
 });
 
 test('录制：启动画面合成，停止后生成录像，全员能看到录制状态', async () => {
@@ -308,10 +318,13 @@ test('参会者超出带宽预算时不能再进，已在会中的人和主持�
   const host = await joinOk(meeting, { name: '王老师' }, cookie);
   await Client.open(host.ticket);
   const a = await guest(meeting, '甲');
-  // 预算 80 Mbps、每人 1.5，最多 53 人
-  const many = await Promise.all(Array.from({ length: 51 }, (_, i) => guest(meeting, `p${i}`)));
-  assert.equal(many.length, 51);
-  assert.equal((await post(`/api/join/${meeting.number}`, { name: '乙', passcode: meeting.passcode }, 'izoom_client=z')).statusCode, 503);
+  // 另一场坐满 30 人，约占 76.5 Mbps；这一场只剩两个人的余量
+  const other = await login('other');
+  const big = await newMeeting(other, { title: 'B' });
+  await Client.open((await joinOk(big, { name: '其他人' }, other)).ticket);
+  await Promise.all(Array.from({ length: 29 }, (_, i) => guest(big, `p${i}`)));
+  const refused = await joinAs(meeting, '乙');
+  assert.deepEqual([refused.statusCode, refused.json().message], [503, '服务器带宽已满，暂时不能加入，请稍后再试']);
   assert.equal((await post(`/api/join/${meeting.number}`, { name: '甲', passcode: meeting.passcode, ticket: a.info.ticket }, 'izoom_client=x')).statusCode, 200);
   await joinOk(meeting, { name: '王老师' }, cookie);
 });

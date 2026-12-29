@@ -14,7 +14,12 @@
 
 权限规则在 `packages/shared/src/permissions.ts`，由后端判定；发言和共享由 LiveKit 强制执行。
 
-怎么开会、录制、恢复数据见 [使用说明](docs/使用说明.md)。
+## 文档
+
+- [安装手册](docs/安装手册.md)：从零装到一台 Mac 上，配置、升级、日常维护
+- [使用说明](docs/使用说明.md)：参加会议、观看直播、主持、录像与纪要、恢复数据
+- [开发手册](docs/开发手册.md)：结构、关键机制、常见改动、测试、接口
+- [压力测试](docs/压力测试.md)：能容纳多少人，实测数据，怎么自己测
 
 ## 目录
 
@@ -24,6 +29,7 @@
 - `packages/shared`：前后端共用的类型与校验
 - `deploy`：各服务的配置模板和脚本
 - `tests/e2e`：多浏览器端到端测试
+- `tests/load`：压力测试用的模拟观众和参会者
 
 ## 常用命令（在开发机执行）
 
@@ -39,6 +45,7 @@ deploy/scripts/e2e-on-studio.sh meeting manage        # 两地网络不好时，
 deploy/scripts/e2e-on-studio.sh captions              # 字幕与纪要，要用 macOS 的语音合成，只能在 Studio 上跑
 IZOOM_RESTART=1 deploy/scripts/e2e-on-studio.sh restart   # 开会、录制途中重启服务
 IZOOM_LOAD=250 deploy/scripts/e2e-on-studio.sh load       # 250 名观众的服务端压力（不占外网带宽）
+IZOOM_PEOPLE=19 deploy/scripts/e2e-on-studio.sh load      # 20 人互动会议的服务端压力
 deploy/scripts/check-inbound.py <公网IP>               # 从校外探测 TCP 端口转发
 IZOOM_PUBLIC=1 IZOOM_DIR=izoom npm run e2e -- public-path  # 从校外验证音视频能否经公网 UDP 直连
 ```

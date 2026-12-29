@@ -94,7 +94,7 @@ beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), 'izoom-test-'));
   for (const dir of ['program', 'live', 'recordings']) await mkdir(path.join(dataDir, dir));
   llm = new FakeLlm();
-  ({ app, program, minutes, sweep } = buildApp({ db, media, encoder, dataDir, uplinkMbps: 80, recordingDays: 30, llm, internalKey: INTERNAL_KEY, freeBytes: async () => disk.free }));
+  ({ app, program, minutes, sweep } = buildApp({ db, media, encoder, dataDir, uplinkMbps: 80, maxParticipants: 30, recordingDays: 30, llm, internalKey: INTERNAL_KEY, freeBytes: async () => disk.free }));
   // WebSocket 测试走真实端口
   await app.listen({ host: '127.0.0.1', port: 0 });
   await createUser(db, 'teacher', '王老师', PASSWORD);

@@ -17,7 +17,7 @@ function Recorder() {
   const { state } = useSyncExternalStore(link.subscribe, link.getSnapshot);
   const reactions = useReactions(link);
   const context = useMemo(() => ({
-    link, state, reactions, hands: new Set(state?.people.filter((p) => p.handAt).map((p) => p.identity)), send: async () => false,
+    link, state, reactions, saving: false, hands: new Set(state?.people.filter((p) => p.handAt).map((p) => p.identity)), send: async () => false,
   }), [state, reactions]);
   return (
     <RoomContext.Provider value={room}>

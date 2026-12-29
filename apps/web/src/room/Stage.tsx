@@ -12,6 +12,9 @@ export type View = 'gallery' | 'speaker';
 
 const keyOf = (ref: TrackReferenceOrPlaceholder) => `${ref.participant.identity}:${ref.source}`;
 
+/** 一页超过这么多格就只收 180p。大窗口里每格会要 360p，30 人时服务器得上传约 200 Mbps */
+const CROWDED = 12;
+
 function useSize() {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -50,9 +53,9 @@ export function Stage({ view: chosen, recorder = false, showOwnShare = false }: 
 
   const [pinned, setPinned] = useState<string | null>(null);
   const togglePin = (key: string) => setPinned((old) => (old === key ? null : key));
-  const tile = (ref: TrackReferenceOrPlaceholder, focused = false) => {
+  const tile = (ref: TrackReferenceOrPlaceholder, { focused = false, crowded = false } = {}) => {
     const key = keyOf(ref);
-    return <Tile key={key} trackRef={ref} focused={focused} pinned={pinned === key} onPin={() => togglePin(key)} />;
+    return <Tile key={key} trackRef={ref} focused={focused} crowded={crowded} pinned={pinned === key} onPin={() => togglePin(key)} />;
   };
 
   if (boardOpen) {
@@ -73,13 +76,13 @@ export function Stage({ view: chosen, recorder = false, showOwnShare = false }: 
   const rest = [...screens, ...cameras].filter((ref) => keyOf(ref) !== keyOf(focus));
   return (
     <div className="stage focus-layout" data-testid="focus-layout">
-      <div className="focus">{tile(focus, true)}</div>
+      <div className="focus">{tile(focus, { focused: true })}</div>
       {rest.length > 0 && <div className="strip">{rest.map((ref) => tile(ref))}</div>}
     </div>
   );
 }
 
-function Gallery({ cameras, tile }: { cameras: TrackReferenceOrPlaceholder[]; tile: (ref: TrackReferenceOrPlaceholder) => React.ReactNode }) {
+function Gallery({ cameras, tile }: { cameras: TrackReferenceOrPlaceholder[]; tile: (ref: TrackReferenceOrPlaceholder, options: { crowded: boolean }) => React.ReactNode }) {
   const [ref, { width, height }] = useSize();
   const pageSize = width < 700 ? 6 : 16;
   const [page, setPage] = useState(0);
@@ -93,7 +96,7 @@ function Gallery({ cameras, tile }: { cameras: TrackReferenceOrPlaceholder[]; ti
   const tileWidth = Math.max(0, Math.min((width - 8 * (columns - 1)) / columns, (((height - 8 * (rows - 1)) / rows) * 16) / 9));
   return (
     <div className="stage gallery-layout" data-testid="gallery-layout">
-      <div ref={ref} className="gallery" style={{ '--tile-width': `${Math.floor(tileWidth)}px` } as React.CSSProperties}>{shown.map((ref) => tile(ref))}</div>
+      <div ref={ref} className="gallery" style={{ '--tile-width': `${Math.floor(tileWidth)}px` } as React.CSSProperties}>{shown.map((ref) => tile(ref, { crowded: shown.length > CROWDED }))}</div>
       {pages > 1 && (
         <div className="pager">
           <button disabled={current === 0} onClick={() => setPage(current - 1)}>上一页</button>

@@ -3,7 +3,7 @@ import {
   BREAKOUT_MAX, canAssignRole, canChat, canDraw, canManage, CHAT_MAX, CLOSE, GLOSSARY_MAX, isManager, POLL_MAX, QUESTION_MAX, REACTIONS,
   type ChatMessage, type ClientMessage, type Command, type MeetingState, type Person, type Poll, type Question, type ServerMessage,
 } from '@izoom/shared';
-import { Gate } from './bandwidth.ts';
+import { Gate, type Load } from './bandwidth.ts';
 import { Boards } from './board.ts';
 import type { Captions } from './captions.ts';
 import type { Db } from './db.ts';
@@ -44,6 +44,8 @@ function take(bucket: Bucket, { burst, rate }: { burst: number; rate: number }):
 const isRoom = (value: unknown, max: number): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= max;
 /** 观众短暂断线时，播放列表继续可用这么久 */
 const VIEWER_GRACE = 30_000;
+/** 拿到入会令牌、还没连上的人，座位保留这么久 */
+const SEAT_TTL = 20_000;
 
 const deny = (message = '没有权限'): never => { throw new HttpError(403, 'forbidden', message); };
 const str = (value: unknown): string => (typeof value === 'string' ? value : deny('请求内容有误'));
@@ -63,6 +65,9 @@ export class Hub {
   /** 录制页的连接，不算参会者 */
   readonly #recorders = new Map<string, Set<WebSocket>>();
   readonly #breakoutTimer: NodeJS.Timeout;
+  readonly #maxParticipants: number;
+  /** 正在进来的人：身份 → 拿到令牌的时间 */
+  readonly #entering = new Map<string, number>();
   readonly boards: Boards;
   readonly ink = new Ink();
   /** 整台服务器共用一条上行，所以闸门也是全局的 */
@@ -70,8 +75,9 @@ export class Hub {
 
   constructor(
     db: Db, media: Media, captions: Captions, program: () => Program, end: (meeting: MeetingRow) => Promise<void>,
-    uplinkMbps: number, onError: (error: unknown) => void,
+    uplinkMbps: number, maxParticipants: number, onError: (error: unknown) => void,
   ) {
+    this.#maxParticipants = maxParticipants;
     this.#program = program;
     this.#end = end;
     this.#captions = captions;
@@ -151,11 +157,32 @@ export class Hub {
     }
   }
 
-  #load(): { participants: number; viewers: number } {
-    let participants = 0;
+  /** 还有没有座位。主持人没到时给他留一个；已经在会里的人（self）不重复计算 */
+  hasSeat(meetingId: string, self?: string): boolean {
+    const now = Date.now();
+    for (const [identity, at] of this.#entering) if (now - at > SEAT_TTL) this.#entering.delete(identity);
+    const rows = this.#db.prepare(`SELECT identity, role FROM participants WHERE meeting_id = ? AND status = 'admitted' AND role != 'viewer'`)
+      .all(meetingId) as unknown as Pick<ParticipantRow, 'identity' | 'role'>[];
+    const present = rows.filter(({ identity }) => this.isOnline(meetingId, identity) || this.#entering.has(identity));
+    const reserved = present.some(({ role }) => role === 'host') ? 0 : 1;
+    return present.filter(({ identity }) => identity !== self).length + reserved < this.#maxParticipants;
+  }
+
+  /** 已经发了入会令牌，先占住座位，免得一起点进来的人超出上限 */
+  holdSeat(identity: string): void { this.#entering.set(identity, Date.now()); }
+
+  fullText(then: string): string { return `会议已满（最多 ${this.#maxParticipants} 人），${then}`; }
+
+  #load(): Load {
+    const meetings = new Map<string, number>();
     let viewers = 0;
-    for (const room of this.#rooms.values()) for (const conn of room.values()) if (conn.viewer) viewers++; else participants++;
-    return { participants, viewers };
+    for (const [id, room] of this.#rooms) {
+      for (const conn of room.values()) {
+        if (conn.viewer) viewers++;
+        else if (conn.admitted) meetings.set(id, (meetings.get(id) ?? 0) + 1);
+      }
+    }
+    return { meetings, viewers };
   }
 
   close(): void {
@@ -198,6 +225,7 @@ export class Hub {
       commands: { tokens: COMMANDS.burst, at: Date.now() }, realtime: { tokens: REALTIME.burst, at: Date.now() },
     };
     room.set(person.identity, conn);
+    this.#entering.delete(person.identity);
     if (conn.viewer && person.client_hash) this.gate.connected(person.client_hash);
     if (conn.admitted) {
       this.#send(conn, { type: 'chat-history', messages: this.#history(person) });
@@ -438,13 +466,19 @@ export class Hub {
 
       case 'admit':
         requireManager();
+        if (!this.hasSeat(room)) throw new HttpError(409, 'full', this.fullText('有人离开后才能准许'));
         this.#admit(person(cmd.identity, 'waiting'));
         break;
       case 'admit-all':
         requireManager();
         for (const c of this.#conns(room)) {
           const row = participantById(db, room, c.identity);
-          if (row?.status === 'waiting') this.#admit(row);
+          if (row?.status !== 'waiting') continue;
+          if (!this.hasSeat(room)) {
+            this.#changed(room);
+            throw new HttpError(409, 'full', this.fullText('其余的人还在等候室'));
+          }
+          this.#admit(row);
         }
         break;
       case 'remove': {
@@ -504,12 +538,12 @@ export class Hub {
         const after = settingsOf(meetingById(db, room)!);
         // 重新放开发言后，之前逐个给的发言许可就没有意义了
         if (after.allowUnmute && !before.allowUnmute) db.prepare('UPDATE participants SET speak_allowed = 0 WHERE meeting_id = ?').run(room);
-        // 关掉等候室时，正在等的人一并放行
-        if (before.waitingRoom && !after.waitingRoom) await this.#run({ type: 'admit-all' }, conn, meeting, self);
         if (after.allowUnmute !== before.allowUnmute || after.allowShare !== before.allowShare) {
           const rows = db.prepare(`SELECT * FROM participants WHERE meeting_id = ? AND status = 'admitted' AND role = 'participant'`).all(room);
           await Promise.all((rows as unknown as ParticipantRow[]).filter((r) => this.#rooms.get(room)?.has(r.identity)).map(pushRights));
         }
+        // 关掉等候室时，正在等的人一并放行。坐满时会报错，所以放在最后
+        if (before.waitingRoom && !after.waitingRoom) await this.#run({ type: 'admit-all' }, conn, meeting, self);
         break;
       }
 
@@ -557,7 +591,8 @@ export class Hub {
       case 'promote': {
         const target = manageable(cmd.identity);
         if (target.role !== 'viewer') deny();
-        if (!this.gate.participantFits()) throw new HttpError(503, 'full', '带宽不够，暂时不能再请人上台');
+        if (!this.hasSeat(room)) throw new HttpError(409, 'full', this.fullText('有人离开后才能请人上台'));
+        if (!this.gate.participantFits(room)) throw new HttpError(503, 'full', '带宽不够，暂时不能再请人上台');
         set(`role = 'participant', promoted = 1, hand_at = NULL`, target.identity);
         break;
       }

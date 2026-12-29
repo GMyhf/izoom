@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """用 .env 渲染 deploy/ 下的 *.tmpl 到 data/etc/；缺变量直接报错。"""
 import os
+import platform
 from pathlib import Path
 from string import Template
 
@@ -8,6 +9,9 @@ root = Path(__file__).resolve().parents[2]
 # 默认值对应正式环境；测试环境在自己的 .env 里换掉这些端口
 env = {
     "INSTANCE": "izoom", "LIVEKIT_PORT": "7880", "LIVEKIT_TCP_PORT": "7881", "LIVEKIT_UDP_PORT": "7882", "RECORDER_PORT": "3180",
+    "EGRESS_PORT": "7980",
+    # 录制容器怎么访问宿主机：Docker Desktop 把这个名字转到宿主机的 127.0.0.1；Linux 上容器直接用宿主机的网络
+    "EGRESS_HOST": "host.docker.internal" if platform.system() == "Darwin" else "127.0.0.1",
 }
 for line in (root / ".env").read_text().splitlines():
     line = line.strip()

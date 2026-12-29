@@ -336,7 +336,7 @@ export class Hub {
     }));
     const audience = online.filter((p) => p.status === 'admitted' && p.role === 'viewer').map((p) => ({ ...brief(p), handAt: p.hand_at }));
     const program = { ...this.#program().status(meetingId), viewers: audience.length, low: this.gate.low };
-    const captions = { status: this.#captions.status(meeting), lang: meeting.caption_lang, glossary: '' };
+    const captions = { available: this.#captions.available, status: this.#captions.status(meeting), lang: meeting.caption_lang, glossary: '' };
     const { glossary } = this.#db.prepare('SELECT glossary FROM users WHERE id = ?').get(meeting.host_user_id) as { glossary: string };
     const questions = (this.#db.prepare('SELECT * FROM questions WHERE meeting_id = ? ORDER BY id DESC LIMIT 200').all(meetingId) as unknown as QuestionRow[]).reverse();
     const waiting = online.filter((p) => p.status === 'waiting').map(brief);

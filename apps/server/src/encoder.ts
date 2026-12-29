@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 export interface LiveProcess { stop(): void; readonly exited: boolean }
 
@@ -11,7 +12,20 @@ export interface Encoder {
   concat(segments: string[], seconds: number, output: string): Promise<void>;
 }
 
-export function createEncoder(ffmpeg: string, log: (text: string) => void): Encoder {
+/** 按先后挑第一个可用的。Mac 用视频硬件；RHEL 系自带的 ffmpeg 没有 libx264，只有 libopenh264 */
+const PREFERRED = ['h264_videotoolbox', 'libx264', 'libopenh264'];
+/** 软件编码器要另外指定快慢，否则默认档位太费 CPU */
+const EXTRA: Record<string, string[]> = { libx264: ['-preset', 'veryfast'] };
+
+export async function pickVideoEncoder(ffmpeg: string): Promise<string> {
+  const { stdout } = await promisify(execFile)(ffmpeg, ['-hide_banner', '-encoders']);
+  const found = PREFERRED.find((name) => new RegExp(`^ V\\S+ ${name} `, 'm').test(stdout));
+  if (!found) throw new Error(`${ffmpeg} 不支持 ${PREFERRED.join('、')} 中的任何一个`);
+  return found;
+}
+
+export function createEncoder(ffmpeg: string, videoEncoder: string | undefined, log: (text: string) => void): Encoder {
+  let picked = videoEncoder;
   const run = (args: string[]) => {
     const child = spawn(ffmpeg, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
     let tail = '';
@@ -26,12 +40,13 @@ export function createEncoder(ffmpeg: string, log: (text: string) => void): Enco
   return {
     async startLive(playlist, outDir) {
       await mkdir(outDir, { recursive: true });
+      picked ??= await pickVideoEncoder(ffmpeg);
       const { child, done, tail } = run([
         '-live_start_index', '-2', '-i', playlist,
         // 360p 降到每秒 15 帧，把有限的码率留给清晰度
         '-filter_complex', '[0:v]split=2[a][b];[a]scale=-2:540[v1];[b]fps=15,scale=-2:360[v2]',
         '-map', '[v1]', '-map', '0:a', '-map', '[v2]', '-map', '0:a',
-        '-c:v', 'h264_videotoolbox', '-profile:v', 'main', '-force_key_frames', 'expr:gte(t,n_forced*2)',
+        '-c:v', picked, ...(EXTRA[picked] ?? []), '-profile:v', 'main', '-force_key_frames', 'expr:gte(t,n_forced*2)',
         '-b:v:0', '420k', '-maxrate:v:0', '500k', '-bufsize:v:0', '1000k',
         '-b:v:1', '240k', '-maxrate:v:1', '290k', '-bufsize:v:1', '580k',
         '-c:a', 'aac', '-b:a', '48k', '-ac', '1',

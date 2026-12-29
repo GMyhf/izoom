@@ -8,6 +8,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 代码在开发机（Linux）上写，服务只在 Mac Studio（SSH 名 `macstudio`）上运行：launchd、`h264_videotoolbox` 转码、MLX 字幕、Ollama 纪要都依赖它。Studio 上有正式环境 `~/izoom`（8443）和测试环境 `~/izoom-test`（8444），脚本用 `IZOOM_DIR` 区分，**部署脚本默认是正式环境，端到端测试默认是测试环境**。
 
+- 也支持 Linux 服务器（没有字幕和纪要），用 `IZOOM_HOST` 指定。平台差异只在这几处：`env.sh`（命令路径）、`services.sh` 转到 `services-linux.sh`（systemd、Podman）、`render.py` 的 `EGRESS_HOST`、`config.ts` 的默认值、`encoder.ts` 挑编码器、`guard-main.ts` 的 `mac` 分支。改服务或容器的启动方式时，两个 `services*.sh` 都要改。
+- `.env` 里没有 `INTERNAL_KEY` 就没有字幕，界面靠 `captions.available` 隐藏入口。
 - `deploy.sh`、`sync.sh` 用 rsync 同步整个工作区，没提交的改动也会上去。
 - 部署会重启服务、中断会议。有人开会时 `deploy.sh` 会拒绝，`FORCE=1` 跳过这个检查。
 - 端到端测试跑的是已经部署的测试环境，不是本地代码。改完要先部署测试环境再测。
@@ -69,7 +71,7 @@ SQLite（`node:sqlite`）是会议状态的唯一来源，进程重启后据此�
 
 - 录制容器（egress）打开 `recorder.html`，它是前端的第二个入口，复用 `room/Stage.tsx`，所以改 `Stage` 会影响录像和直播画面。它靠控制台输出 `START_RECORDING` / `END_RECORDING` 控制起止。
 - 字幕进程每秒请求 `/api/internal/captions/poll`，再把结果交给 `/segment`，以 `INTERNAL_KEY` 验证。`/api/internal/*` 和 `/api/livekit/*` 由 Caddy 挡住，不对外。
-- 值守 `guard-main.ts` 由 launchd 定时运行，不依赖后端，结果写进 `data/status.json` 供后端读取。
+- 值守 `guard-main.ts` 由 launchd 或 systemd 定时运行，不依赖后端，结果写进 `data/status.json` 供后端读取。
 - 录像和直播切片由 Caddy 直接发送，后端只核对权限，所以相关改动要连 `deploy/caddy/Caddyfile.tmpl` 一起看。
 
 ### 前端

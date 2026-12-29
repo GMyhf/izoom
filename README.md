@@ -1,6 +1,6 @@
 # izoom
 
-自托管的会议与直播系统。媒体转发用 LiveKit，其余自己实现，运行在 Mac Studio 上。
+自托管的会议与直播系统。媒体转发用 LiveKit，其余自己实现，运行在 Mac Studio 上。也能装在 Linux 服务器上，但没有字幕和纪要。
 
 目前完成：
 
@@ -16,7 +16,7 @@
 
 ## 文档
 
-- [安装手册](docs/安装手册.md)：从零装到一台 Mac 上，配置、升级、日常维护
+- [安装手册](docs/安装手册.md)：从零装到一台 Mac 或 Linux 服务器上，配置、升级、日常维护
 - [使用说明](docs/使用说明.md)：参加会议、观看直播、主持、录像与纪要、恢复数据
 - [开发手册](docs/开发手册.md)：结构、关键机制、常见改动、测试、接口
 - [压力测试](docs/压力测试.md)：能容纳多少人，实测数据，怎么自己测
@@ -42,6 +42,7 @@ IZOOM_DIR=izoom-test deploy/scripts/deploy.sh         # 部署测试环境
 deploy/scripts/deploy.sh                              # 部署正式环境；有人在开会时会拒绝，先自动备份数据库
 npm run e2e -- meeting manage program collab saver           # 从开发机对测试环境跑浏览器测试
 deploy/scripts/e2e-on-studio.sh meeting manage        # 两地网络不好时，改在 Studio 上跑
+IZOOM_HOST=<SSH 名称> deploy/scripts/…                 # 上面几个脚本改对另一台服务器执行，例如 Linux
 deploy/scripts/e2e-on-studio.sh captions              # 字幕与纪要，要用 macOS 的语音合成，只能在 Studio 上跑
 IZOOM_RESTART=1 deploy/scripts/e2e-on-studio.sh restart   # 开会、录制途中重启服务
 IZOOM_LOAD=250 deploy/scripts/e2e-on-studio.sh load       # 250 名观众的服务端压力（不占外网带宽）
@@ -63,13 +64,13 @@ deploy/scripts/restore.sh data/backup/daily/<文件>   # 用备份恢复数据�
 
 ## 值守与备份
 
-`apps/server/src/guard-main.ts` 由 launchd 每 5 分钟运行一次，不依赖后端：
+`apps/server/src/guard-main.ts` 由 launchd（Linux 上是 systemd 定时器）每 5 分钟运行一次，不依赖后端：
 
 - 每天 4 点后备份一次数据库到 `data/backup/daily/`，关机错过了就开机后补。先检查完整再压缩，全部成功才算数。保留最近 30 份，更早的每月一份，共 12 个月。
 - `.env` 里设了 `BACKUP_DIR` 就再复制一份过去，目录要事先建好。只有本机一份时，磁盘坏了备份也没了。录像不在备份范围内。
 - 日志超过 20 MB 压缩存档，各留 5 份。
-- 每次开机后替用户打开一次 Docker，录制容器停了会拉起来。
-- 后端、音视频、网站、字幕、Docker 或备份出问题，隔 2 分钟以上仍未恢复就写进 `data/status.json`，显示在主持人首页，并在 Studio 上弹出通知（测试环境不弹）。
+- 每次开机后替用户打开一次 Docker，录制容器停了会拉起来。Linux 上容器由 systemd 负责拉起，值守只检查。
+- 后端、音视频、网站、字幕、Docker 或备份出问题，隔 2 分钟以上仍未恢复就写进 `data/status.json`，显示在主持人首页，并在 Studio 上弹出通知（测试环境和 Linux 不弹）。
 
 ## 录制与直播怎么工作
 

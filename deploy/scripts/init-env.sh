@@ -12,9 +12,10 @@ LIVEKIT_API_SECRET=$(openssl rand -hex 32)
 REDIS_PORT=6390
 REDIS_PASSWORD=$(openssl rand -hex 24)
 SERVER_PORT=3100
-INTERNAL_KEY=$(openssl rand -hex 32)
 SITE_HOST=${2:?缺少网站地址}
 SITE_BIND=$2
 SITE_PORT=8443
 EOF
+# 有这个密钥才提供字幕，字幕只能在 Mac 上运行
+[ "$(uname)" != Darwin ] || echo "INTERNAL_KEY=$(openssl rand -hex 32)" >> .env
 echo "已生成 .env"

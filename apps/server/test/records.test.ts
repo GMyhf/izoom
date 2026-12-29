@@ -32,6 +32,7 @@ const answer = (over: { topics?: object[]; decisions?: string[]; todos?: object[
 test('字幕：字幕进程没运行时不能开启；开启后令牌只能听且隐身', async () => {
   const { meeting, host } = await start();
   const a = await guest(meeting, '甲');
+  assert.equal(host.state.captions.available, true);
   await host.denied(captionsOn);
   assert.deepEqual(await poll(), []);
   await a.client.denied(captionsOn);

@@ -2,6 +2,7 @@
 # 管理 izoom 自己的 launchd 服务。用法：services.sh install|restart|stop|status
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+[ "$(uname)" = Darwin ] || exec deploy/scripts/services-linux.sh "$@"
 ROOT=$PWD; BIN=/opt/homebrew/bin; DOMAIN=gui/$(id -u); AGENTS=$HOME/Library/LaunchAgents
 INSTANCE=$(sed -n 's/^INSTANCE=//p' .env); INSTANCE=${INSTANCE:-izoom}
 NAMES=(redis livekit server caddy)

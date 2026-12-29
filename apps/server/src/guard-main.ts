@@ -1,4 +1,4 @@
-/** 值守：launchd 每 5 分钟运行一次。备份数据库、清理日志、检查各项服务，有新问题就在本机弹出通知 */
+/** 值守：launchd（Mac）或 systemd（Linux）每 5 分钟运行一次。备份数据库、清理日志、检查各项服务，有新问题就在 Mac 上弹出通知 */
 import { execFile } from 'node:child_process';
 import { access, statfs } from 'node:fs/promises';
 import { get } from 'node:https';
@@ -10,6 +10,7 @@ import { loadConfig } from './config.ts';
 import { emptyState, readState, rotateLogs, track, writeState, type Finding } from './guard.ts';
 
 const run = promisify(execFile);
+const mac = process.platform === 'darwin';
 const config = loadConfig();
 const root = path.resolve(import.meta.dirname, '../../..');
 const instance = process.env.INSTANCE || 'izoom';
@@ -79,6 +80,7 @@ const siteUp = () => new Promise<boolean>((resolve) => {
   request.on('error', () => resolve(false));
 });
 const captionsRunning = async () => {
+  if (!mac) return true;
   const { stdout } = await run('/bin/launchctl', ['print', `gui/${os.userInfo().uid}/${instance}.captions`]).catch(() => ({ stdout: '' }));
   if (stdout) return /state = running/.test(stdout);
   // 没装字幕组件的不算问题
@@ -93,45 +95,51 @@ if (!livekit) findings.push({ key: 'livekit', text: '音视频服务没有响应
 if (server && !site) findings.push({ key: 'site', text: '网站打不开，请检查 Tailscale 是否已连接' });
 if (!captions) findings.push({ key: 'captions', text: '字幕程序没有运行，字幕和文字记录不可用' });
 
-// —— 录制用的 Docker ——
-const docker = (...args: string[]) => run('/opt/homebrew/bin/docker', args, {
-  timeout: 60_000, env: { ...process.env, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', DOCKER_HOST: `unix://${os.homedir()}/.docker/run/docker.sock` },
-});
-const dockerUp = () => docker('info').then(() => true, () => false);
-let ready = await dockerUp();
-if (!ready) {
-  // 只在每次开机后替用户打开一次；之后要是被人为关掉，就只提醒
-  const boot = (await run('/usr/sbin/sysctl', ['-n', 'kern.boottime'])).stdout.trim();
-  if (state.dockerBoot !== boot) {
-    state.dockerBoot = boot;
-    log('Docker 没有运行，正在打开');
-    await run('/usr/bin/open', ['-g', '-a', 'Docker']).catch((error) => log(`打不开 Docker：${message(error)}`));
-    for (let i = 0; i < 36 && !ready; i++) {
-      await new Promise((r) => setTimeout(r, 5000));
-      ready = await dockerUp();
+// —— 录制用的容器 ——
+// Linux 上容器是 systemd 的服务，停了会自己拉起来，这里只看结果
+const checkEgressUnit = () => run('systemctl', ['--user', 'is-active', `${instance}-egress.service`])
+  .catch(() => findings.push({ key: 'egress', text: '录制和直播不可用：录制容器没有运行' }));
+const checkDockerDesktop = async () => {
+  const docker = (...args: string[]) => run('/opt/homebrew/bin/docker', args, {
+    timeout: 60_000, env: { ...process.env, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', DOCKER_HOST: `unix://${os.homedir()}/.docker/run/docker.sock` },
+  });
+  const dockerUp = () => docker('info').then(() => true, () => false);
+  let ready = await dockerUp();
+  if (!ready) {
+    // 只在每次开机后替用户打开一次；之后要是被人为关掉，就只提醒
+    const boot = (await run('/usr/sbin/sysctl', ['-n', 'kern.boottime'])).stdout.trim();
+    if (state.dockerBoot !== boot) {
+      state.dockerBoot = boot;
+      log('Docker 没有运行，正在打开');
+      await run('/usr/bin/open', ['-g', '-a', 'Docker']).catch((error) => log(`打不开 Docker：${message(error)}`));
+      for (let i = 0; i < 36 && !ready; i++) {
+        await new Promise((r) => setTimeout(r, 5000));
+        ready = await dockerUp();
+      }
     }
   }
-}
-if (!ready) findings.push({ key: 'docker', text: '录制和直播不可用：Studio 上的 Docker 没有运行' });
-else {
-  const compose = ['compose', '-p', instance, '-f', path.join(root, 'deploy/egress/compose.yaml')];
-  try {
-    if (!(await docker(...compose, 'ps', '--status', 'running', '-q', 'egress')).stdout.trim()) {
-      log('录制容器没有运行，正在启动');
-      await docker(...compose, 'up', '-d');
+  if (!ready) findings.push({ key: 'docker', text: '录制和直播不可用：Studio 上的 Docker 没有运行' });
+  else {
+    const compose = ['compose', '-p', instance, '-f', path.join(root, 'deploy/egress/compose.yaml')];
+    try {
+      if (!(await docker(...compose, 'ps', '--status', 'running', '-q', 'egress')).stdout.trim()) {
+        log('录制容器没有运行，正在启动');
+        await docker(...compose, 'up', '-d');
+      }
+    } catch (error) {
+      log(`录制容器启动失败：${message(error)}`);
+      findings.push({ key: 'egress', text: '录制和直播不可用：录制容器启动失败' });
     }
-  } catch (error) {
-    log(`录制容器启动失败：${message(error)}`);
-    findings.push({ key: 'egress', text: '录制和直播不可用：录制容器启动失败' });
   }
-}
+};
+await (mac ? checkDockerDesktop() : checkEgressUnit());
 
 const { problems, fresh } = track(state.problems, findings, Date.now());
 await writeState(statusFile, { ...state, checkedAt: Date.now(), problems });
 for (const text of fresh) {
   log(`新问题：${text}`);
-  // 测试环境不打扰人
-  if (instance !== 'izoom') continue;
+  // 测试环境不打扰人；Linux 服务器多半没有桌面，看主持人首页
+  if (instance !== 'izoom' || !mac) continue;
   await run('/usr/bin/osascript', ['-e', 'on run a', '-e', 'display notification (item 1 of a) with title "izoom"', '-e', 'end run', text])
     .catch((error) => log(`通知没有弹出：${message(error)}`));
 }

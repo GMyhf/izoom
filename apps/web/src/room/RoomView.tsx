@@ -415,7 +415,7 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
             )}
           </div>
         )}
-        {meeting && (manager || captions !== 'off') && (
+        {meeting?.captions.available && (manager || captions !== 'off') && (
           <div className="split">
             <button className={captions !== 'off' && prefs.captions ? 'active' : ''} aria-expanded={manager ? menu === 'captions' : undefined}
               onClick={() => (manager ? toggleMenu('captions') : onPrefs({ captions: !prefs.captions }))}><CaptionIcon /><span>{manager ? '字幕' : prefs.captions ? '隐藏字幕' : '显示字幕'}</span></button>

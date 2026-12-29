@@ -126,6 +126,22 @@ const MIGRATIONS = [
   ) STRICT;
   CREATE INDEX recordings_host ON recordings(host_user_id, started_at);
   `,
+  `
+  ALTER TABLE meetings ADD COLUMN allow_draw INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE meetings ADD COLUMN board_open INTEGER NOT NULL DEFAULT 0;
+  -- 分组讨论：{names, endsAt}；NULL 表示没有分组
+  ALTER TABLE meetings ADD COLUMN breakout TEXT;
+  ALTER TABLE participants ADD COLUMN room INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE participants ADD COLUMN room_since INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE messages ADD COLUMN room INTEGER NOT NULL DEFAULT 0;
+  -- 录制页用它接入会议消息，显示白板和批注
+  ALTER TABLE runs ADD COLUMN key TEXT;
+  CREATE TABLE boards (
+    meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+    elements TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  `,
 ];
 
 export type Db = DatabaseSync;

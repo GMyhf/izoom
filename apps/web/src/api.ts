@@ -1,5 +1,5 @@
 import type {
-  ApiError, JoinRequest, JoinResponse, Meeting, MeetingInput, Recording, SharedRecording, User, WatchResponse,
+  ApiError, BoardElement, BoardInfo, JoinRequest, JoinResponse, Meeting, MeetingInput, Recording, RoomToken, SharedRecording, User, WatchResponse,
 } from '@izoom/shared';
 
 export class RequestError extends Error {
@@ -41,6 +41,11 @@ export const api = {
     request<JoinResponse>('POST', `/api/join/${number}`, body, signal),
   watch: (number: string, body: JoinRequest, signal?: AbortSignal) =>
     request<WatchResponse>('POST', `/api/watch/${number}`, body, signal),
+  /** 取当前应在房间的令牌（主会场或分组） */
+  room: (number: string, ticket: string, signal?: AbortSignal) => request<RoomToken>('POST', `/api/join/${number}/room`, { ticket }, signal),
+  boards: () => request<BoardInfo[]>('GET', '/api/boards'),
+  board: (id: string) => request<{ title: string; elements: BoardElement[] }>('GET', `/api/boards/${id}`),
+  deleteBoard: (id: string) => request('DELETE', `/api/boards/${id}`),
   recordings: () => request<Recording[]>('GET', '/api/recordings'),
   updateRecording: (id: string, change: { keep?: boolean; shared?: boolean }) => request<Recording>('PATCH', `/api/recordings/${id}`, change),
   deleteRecording: (id: string) => request('DELETE', `/api/recordings/${id}`),

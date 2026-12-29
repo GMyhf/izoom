@@ -1,25 +1,46 @@
 import type { WebSocket } from 'ws';
 import {
-  canAssignRole, canChat, canManage, CHAT_MAX, CLOSE, isManager, POLL_MAX, QUESTION_MAX, REACTIONS,
+  BREAKOUT_MAX, canAssignRole, canChat, canDraw, canManage, CHAT_MAX, CLOSE, isManager, POLL_MAX, QUESTION_MAX, REACTIONS,
   type ChatMessage, type ClientMessage, type Command, type MeetingState, type Person, type Poll, type Question, type ServerMessage,
 } from '@izoom/shared';
 import { Gate } from './bandwidth.ts';
+import { Boards } from './board.ts';
 import type { Db } from './db.ts';
 import { HttpError } from './errors.ts';
+import { Ink } from './ink.ts';
 import type { Media } from './livekit.ts';
 import {
-  meetingById, participantById, participantByTicket, rightsOf, settingsOf, updateSettings,
+  breakoutOf, meetingById, participantById, participantByTicket, rightsOf, roomName, settingsOf, updateSettings,
   type MeetingRow, type ParticipantRow,
 } from './meetings.ts';
 import type { Program } from './program.ts';
 
-interface Conn { socket: WebSocket; meetingId: string; identity: string; viewer: boolean; tokens: number; refilledAt: number; alive: boolean }
+interface Bucket { tokens: number; at: number }
+interface Conn {
+  socket: WebSocket; meetingId: string; identity: string; alive: boolean;
+  /** 以下三项是库里状态的缓存，用于高频消息；身份变化时更新 */
+  viewer: boolean; admitted: boolean; room: number;
+  commands: Bucket; realtime: Bucket;
+}
 
 const HELLO_TIMEOUT = 10_000;
 const PING_INTERVAL = 25_000;
-/** 每条连接的指令频率：可突发 20 条，之后每秒 4 条 */
-const BURST = 20;
-const PER_SECOND = 4;
+/** 每条连接的频率上限：可突发 burst 条，之后每秒 rate 条。书写类消息频繁，单独计算 */
+const COMMANDS = { burst: 20, rate: 4 };
+const REALTIME = { burst: 60, rate: 30 };
+const REALTIME_TYPES = new Set(['board', 'cursor', 'ink']);
+/** 换组后仍留在旧房间的人，过这么久由服务器断开 */
+const EVICT_DELAY = 10_000;
+
+function take(bucket: Bucket, { burst, rate }: { burst: number; rate: number }): boolean {
+  const now = Date.now();
+  bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 1000) * rate);
+  bucket.at = now;
+  if (bucket.tokens < 1) return false;
+  bucket.tokens--;
+  return true;
+}
+const isRoom = (value: unknown, max: number): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= max;
 /** 观众短暂断线时，播放列表继续可用这么久 */
 const VIEWER_GRACE = 30_000;
 
@@ -36,6 +57,11 @@ export class Hub {
   readonly #pinger: NodeJS.Timeout;
   readonly #program: () => Program;
   readonly #lastSeen = new Map<string, number>();
+  /** 录制页的连接，不算参会者 */
+  readonly #recorders = new Map<string, Set<WebSocket>>();
+  readonly #breakoutTimer: NodeJS.Timeout;
+  readonly boards: Boards;
+  readonly ink = new Ink();
   /** 整台服务器共用一条上行，所以闸门也是全局的 */
   readonly gate: Gate;
 
@@ -43,10 +69,18 @@ export class Hub {
     this.#program = program;
     this.gate = new Gate(uplinkMbps, () => this.#load());
     this.#db = db;
+    this.boards = new Boards(db);
     this.#media = media;
     this.#onError = onError;
     this.#pinger = setInterval(() => this.#ping(), PING_INTERVAL);
     this.#pinger.unref();
+    this.#breakoutTimer = setInterval(() => {
+      for (const row of db.prepare('SELECT * FROM meetings WHERE breakout IS NOT NULL').all() as unknown as MeetingRow[]) {
+        const { endsAt } = breakoutOf(row)!;
+        if (endsAt !== null && endsAt <= Date.now()) this.#finishBreakout(row);
+      }
+    }, 1000);
+    this.#breakoutTimer.unref();
   }
 
   accept(socket: WebSocket): void {
@@ -69,7 +103,10 @@ export class Hub {
       } catch {
         return socket.close(1003);
       }
-      if (!conn) {
+      if (!conn && message.type === 'recorder') {
+        clearTimeout(timer);
+        this.#acceptRecorder(socket, message.key);
+      } else if (!conn) {
         conn = message.type === 'hello' ? this.#hello(socket, message.ticket) : undefined;
         if (conn) clearTimeout(timer);
         else socket.close(CLOSE.badTicket);
@@ -83,6 +120,7 @@ export class Hub {
   endMeeting(meetingId: string): void {
     for (const conn of this.#conns(meetingId)) conn.socket.close(CLOSE.ended);
     this.#rooms.delete(meetingId);
+    this.boards.release(meetingId);
   }
 
   /** 库里的状态变了，稍后把最新状态发给大家；短时间内多次变化合并成一次 */
@@ -114,6 +152,9 @@ export class Hub {
 
   close(): void {
     clearInterval(this.#pinger);
+    clearInterval(this.#breakoutTimer);
+    this.boards.close();
+    for (const sockets of this.#recorders.values()) for (const socket of sockets) socket.close(1012);
     for (const room of this.#rooms.values()) for (const conn of room.values()) conn.socket.close(1012);
     this.#rooms.clear();
   }
@@ -143,12 +184,58 @@ export class Hub {
     let room = this.#rooms.get(person.meeting_id);
     if (!room) this.#rooms.set(person.meeting_id, (room = new Map()));
     room.get(person.identity)?.socket.close(CLOSE.replaced);
-    const conn: Conn = { socket, meetingId: person.meeting_id, identity: person.identity, viewer: person.role === 'viewer', tokens: BURST, refilledAt: Date.now(), alive: true };
+    const conn: Conn = {
+      socket, meetingId: person.meeting_id, identity: person.identity, alive: true,
+      viewer: person.role === 'viewer', admitted: person.status === 'admitted', room: person.room,
+      commands: { tokens: COMMANDS.burst, at: Date.now() }, realtime: { tokens: REALTIME.burst, at: Date.now() },
+    };
     room.set(person.identity, conn);
     if (conn.viewer && person.client_hash) this.gate.connected(person.client_hash);
-    if (person.status === 'admitted') this.#send(conn, { type: 'chat-history', messages: this.#history(person) });
+    if (conn.admitted) {
+      this.#send(conn, { type: 'chat-history', messages: this.#history(person) });
+      this.#sendCanvas(conn);
+    }
     this.#changed(person.meeting_id);
     return conn;
+  }
+
+  #acceptRecorder(socket: WebSocket, key: unknown): void {
+    const meetingId = typeof key === 'string' ? this.#program().recorderMeeting(key) : undefined;
+    if (!meetingId) return socket.close(CLOSE.badTicket);
+    let sockets = this.#recorders.get(meetingId);
+    if (!sockets) this.#recorders.set(meetingId, (sockets = new Set()));
+    sockets.add(socket);
+    socket.on('close', () => {
+      sockets.delete(socket);
+      if (sockets.size === 0 && this.#recorders.get(meetingId) === sockets) this.#recorders.delete(meetingId);
+    });
+    this.#sendCanvas({ meetingId, viewer: false, room: 0, send: (message) => socket.send(JSON.stringify(message)) });
+    this.#changed(meetingId);
+  }
+
+  /** 新连上或换了房间的人，补发当前的白板和批注 */
+  #sendCanvas(target: Conn | { meetingId: string; viewer: boolean; room: number; send: (message: ServerMessage) => void }): void {
+    if (target.viewer) return;
+    const send = 'send' in target ? target.send : (message: ServerMessage) => this.#send(target, message);
+    if (target.room === 0 && meetingById(this.#db, target.meetingId)?.board_open) {
+      send({ type: 'board', full: true, elements: this.boards.all(target.meetingId) });
+    }
+    const ink = this.ink.current(roomName(target.meetingId, target.room));
+    if (ink) send({ type: 'ink', full: true, ...ink });
+  }
+
+  /** 发给同一房间里的参会者；主会场的还要发给录制页 */
+  #toRoom(meetingId: string, room: number, message: ServerMessage, except?: Conn): void {
+    const text = JSON.stringify(message);
+    for (const conn of this.#conns(meetingId)) {
+      if (conn !== except && conn.admitted && !conn.viewer && conn.room === room && conn.socket.readyState === conn.socket.OPEN) conn.socket.send(text);
+    }
+    if (room === 0) for (const socket of this.#recorders.get(meetingId) ?? []) if (socket.readyState === socket.OPEN) socket.send(text);
+  }
+
+  shareStarted(meetingId: string, room: number, identity: string, share: string): void {
+    this.ink.shareStarted(roomName(meetingId, room), identity, share);
+    this.#toRoom(meetingId, room, { type: 'ink', full: true, share, strokes: [] });
   }
 
   #ping(): void {
@@ -189,14 +276,22 @@ export class Hub {
   #broadcast(meetingId: string): void {
     const meeting = meetingById(this.#db, meetingId);
     const conns = this.#conns(meetingId);
-    if (!meeting || conns.length === 0) return;
+    if (!meeting) return;
     const rows = new Map((this.#db.prepare('SELECT * FROM participants WHERE meeting_id = ?').all(meetingId) as unknown as ParticipantRow[])
       .map((row) => [row.identity, row]));
     const online = conns.flatMap((conn) => rows.get(conn.identity) ?? []);
     const brief = (row: ParticipantRow) => ({ identity: row.identity, name: row.name });
-    for (const conn of conns) conn.viewer = rows.get(conn.identity)?.role === 'viewer';
+    for (const conn of conns) {
+      const row = rows.get(conn.identity);
+      conn.viewer = row?.role === 'viewer';
+      conn.admitted = row?.status === 'admitted';
+      const room = row?.room ?? 0;
+      const moved = conn.room !== room;
+      conn.room = room;
+      if (moved && conn.admitted) this.#sendCanvas(conn);
+    }
     const people = online.filter((p) => p.status === 'admitted' && p.role !== 'viewer').map((p): Person => ({
-      ...brief(p), role: p.role, handAt: p.hand_at, speakAllowed: p.speak_allowed === 1, promoted: p.promoted === 1,
+      ...brief(p), role: p.role, handAt: p.hand_at, speakAllowed: p.speak_allowed === 1, promoted: p.promoted === 1, room: p.room,
     }));
     const audience = online.filter((p) => p.status === 'admitted' && p.role === 'viewer').map((p) => ({ ...brief(p), handAt: p.hand_at }));
     const program = { ...this.#program().status(meetingId), viewers: audience.length, low: this.gate.low };
@@ -214,10 +309,12 @@ export class Hub {
       const manager = isManager(self.role);
       const viewer = self.role === 'viewer';
       const state: MeetingState = {
-        self: { identity: self.identity, role: self.role, ...rightsOf(self, meeting) },
+        now: Date.now(),
+        self: { identity: self.identity, role: self.role, ...rightsOf(self, meeting), draw: self.room > 0 || canDraw(self.role, settings), room: self.room },
+        boardOpen: !viewer && meeting.board_open === 1, breakout: viewer ? null : breakoutOf(meeting),
         settings, program,
         // 参会名单、投票是会议内部的事，不给观众；观众只需要知道自己是否举着手
-        people: viewer ? [{ ...brief(self), role: 'viewer', handAt: self.hand_at, speakAllowed: false, promoted: false }] : people,
+        people: viewer ? [{ ...brief(self), role: 'viewer', handAt: self.hand_at, speakAllowed: false, promoted: false, room: 0 }] : people,
         polls: viewer ? [] : polls.map((p) => toPoll(p, votes.filter((v) => v.poll_id === p.id), self.identity, manager)),
         questions: questions.filter((q) => !viewer || q.answer !== null || q.identity === self.identity).map(toQuestion),
         audience: manager ? audience : [],
@@ -227,6 +324,16 @@ export class Hub {
       };
       this.#send(conn, { type: 'state', state });
     }
+    const recorders = this.#recorders.get(meetingId);
+    if (recorders?.size) {
+      const state: MeetingState = {
+        now: Date.now(),
+        self: { identity: '', role: 'participant', speak: false, share: false, draw: false, room: 0 },
+        settings, program, people: people.filter((p) => p.room === 0), boardOpen: meeting.board_open === 1,
+        breakout: null, polls: [], questions: [], audience: [], watchPasscode: null, waiting: [], removed: [],
+      };
+      for (const socket of recorders) if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'state', state } satisfies ServerMessage));
+    }
   }
 
   // —— 聊天 ——
@@ -235,8 +342,8 @@ export class Hub {
   #history(person: ParticipantRow): ChatMessage[] {
     const rows = this.#db.prepare(`
       SELECT * FROM messages WHERE meeting_id = ? AND
-        ((to_identity IS NULL AND created_at >= ? AND (audience = 1 OR ? = 0)) OR from_identity = ? OR to_identity = ?)
-      ORDER BY id DESC LIMIT 300`).all(person.meeting_id, person.admitted_at ?? 0, person.role === 'viewer' ? 1 : 0, person.identity, person.identity) as unknown as MessageRow[];
+        ((to_identity IS NULL AND created_at >= ? AND (audience = 1 OR ? = 0) AND (room = 0 OR (room = ? AND created_at >= ?))) OR from_identity = ? OR to_identity = ?)
+      ORDER BY id DESC LIMIT 300`).all(person.meeting_id, person.admitted_at ?? 0, person.role === 'viewer' ? 1 : 0, person.room, person.room_since, person.identity, person.identity) as unknown as MessageRow[];
     return rows.reverse().map(toChat);
   }
 
@@ -245,11 +352,8 @@ export class Hub {
   async #handle(conn: Conn, id: number, cmd: Command): Promise<void> {
     let error: string | undefined;
     try {
-      const now = Date.now();
-      conn.tokens = Math.min(BURST, conn.tokens + ((now - conn.refilledAt) / 1000) * PER_SECOND);
-      conn.refilledAt = now;
-      if (conn.tokens < 1) throw new HttpError(429, 'too-fast', '操作太快了，请稍等');
-      conn.tokens--;
+      const ok = REALTIME_TYPES.has(cmd?.type) ? take(conn.realtime, REALTIME) : take(conn.commands, COMMANDS);
+      if (!ok) throw new HttpError(429, 'too-fast', '操作太快了，请稍等');
       const meeting = meetingById(this.#db, conn.meetingId);
       const self = participantById(this.#db, conn.meetingId, conn.identity);
       // 每次都以库里的当前身份为准：刚被移出或撤职的人，已打开的连接也不能再操作
@@ -281,28 +385,30 @@ export class Hub {
       return row;
     };
     const pushRights = (row: ParticipantRow) =>
-      this.#media.setRights(room, row.identity, rightsOf(participantById(db, room, row.identity)!, meetingById(db, room)!));
+      this.#media.setRights(roomName(room, row.room), row.identity, rightsOf(participantById(db, room, row.identity)!, meetingById(db, room)!));
+    const here = roomName(room, self.room);
+    const mayDraw = () => self.room > 0 || canDraw(self.role, settingsOf(meeting));
 
     switch (cmd?.type) {
       case 'chat': {
         const text = str(cmd.text).trim();
         if (!text || text.length > CHAT_MAX) throw new HttpError(400, 'bad-text', `消息不能为空，也不能超过 ${CHAT_MAX} 字`);
         const to = cmd.to === undefined ? null : person(cmd.to);
-        const audience = !to && (self.role === 'viewer' || cmd.audience === true);
+        const audience = !to && self.room === 0 && (self.role === 'viewer' || cmd.audience === true);
         if (!canChat(self.role, settingsOf(meeting), to?.role ?? (audience ? 'audience' : 'everyone'))) {
           deny(self.role === 'viewer' ? '主持人已关闭观众聊天' : '主持人已关闭聊天，你只能给主持人发消息');
         }
         const { lastInsertRowid } = db.prepare(
-          'INSERT INTO messages (meeting_id, from_identity, from_name, to_identity, to_name, text, created_at, audience) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        ).run(room, self.identity, self.name, to?.identity ?? null, to?.name ?? null, text, Date.now(), audience ? 1 : 0);
+          'INSERT INTO messages (meeting_id, from_identity, from_name, to_identity, to_name, text, created_at, audience, room) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ).run(room, self.identity, self.name, to?.identity ?? null, to?.name ?? null, text, Date.now(), audience ? 1 : 0, self.room);
         const message = toChat(db.prepare('SELECT * FROM messages WHERE id = ?').get(lastInsertRowid) as unknown as MessageRow);
-        this.#toAdmitted(room, { type: 'chat', message }, (p) => (to ? p.identity === self.identity || p.identity === to.identity : audience || p.role !== 'viewer'));
+        this.#toAdmitted(room, { type: 'chat', message }, (p) => (to ? p.identity === self.identity || p.identity === to.identity : audience || (p.role !== 'viewer' && p.room === self.room)));
         return;
       }
       case 'react':
         if (self.role === 'viewer') deny();
         if (!(REACTIONS as readonly string[]).includes(cmd.emoji)) deny('不支持这个表情');
-        this.#toAdmitted(room, { type: 'reaction', identity: self.identity, emoji: cmd.emoji }, (p) => p.role !== 'viewer');
+        this.#toRoom(room, self.room, { type: 'reaction', identity: self.identity, emoji: cmd.emoji });
         return;
       case 'hand':
         set('hand_at = ?', self.identity, cmd.up ? (self.hand_at ?? Date.now()) : null);
@@ -330,7 +436,7 @@ export class Hub {
         if (target.identity === self.identity) deny('不能移出自己');
         set(`status = 'removed', hand_at = NULL, speak_allowed = 0, promoted = 0, role = 'participant'`, target.identity);
         this.#rooms.get(room)?.get(target.identity)?.socket.close(CLOSE.removed);
-        await this.#media.remove(room, target.identity);
+        await this.#media.remove(roomName(room, target.room), target.identity);
         break;
       }
       case 'unban':
@@ -341,15 +447,15 @@ export class Hub {
         break;
 
       case 'mute':
-        await this.#media.mute(room, 'microphone', { identity: manageable(cmd.identity).identity });
+        await this.#muteOne(room, manageable(cmd.identity), 'microphone');
         break;
       case 'stop-video':
-        await this.#media.mute(room, 'camera', { identity: manageable(cmd.identity).identity });
+        await this.#muteOne(room, manageable(cmd.identity), 'camera');
         break;
       case 'mute-all': {
         requireManager();
         const managers = db.prepare(`SELECT identity FROM participants WHERE meeting_id = ? AND role IN ('host', 'cohost')`).all(room) as { identity: string }[];
-        await this.#media.mute(room, 'microphone', { except: new Set([self.identity, ...managers.map((m) => m.identity)]) });
+        await this.#media.mute(here, 'microphone', { except: new Set([self.identity, ...managers.map((m) => m.identity)]) });
         break;
       }
       case 'ask-unmute': {
@@ -440,10 +546,10 @@ export class Hub {
         // 观众可以自己回到观众席；请别人回去需要管理权限
         const target = cmd.identity === self.identity ? self : manageable(cmd.identity);
         if (!target.promoted) deny('只能把从观众席上来的人请回去');
-        set(`role = 'viewer', promoted = 0, hand_at = NULL, speak_allowed = 0`, target.identity);
+        set(`role = 'viewer', promoted = 0, hand_at = NULL, speak_allowed = 0, room = 0`, target.identity);
         // 先告诉对方身份变了，再断开音视频，对方据此回到观看页而不是当成被移出
         this.#broadcast(room);
-        await this.#media.remove(room, target.identity);
+        await this.#media.remove(roomName(room, target.room), target.identity);
         break;
       }
       case 'ask': {
@@ -462,10 +568,129 @@ export class Hub {
         if (!changes) throw new HttpError(404, 'not-found', '问题不存在');
         break;
       }
+
+      // —— 白板与批注：直接转发，不走整体状态广播 ——
+      case 'board-open':
+        requireManager();
+        db.prepare('UPDATE meetings SET board_open = ? WHERE id = ?').run(cmd.open === true ? 1 : 0, room);
+        if (cmd.open) this.#toRoom(room, 0, { type: 'board', full: true, elements: this.boards.all(room) });
+        else this.boards.save(room);
+        break;
+      case 'board': {
+        if (!meeting.board_open || self.room !== 0) deny('白板已关闭');
+        if (!mayDraw()) deny('主持人没有开放书写');
+        const elements = this.boards.merge(room, cmd.elements);
+        if (elements.length) this.#toRoom(room, 0, { type: 'board', elements }, conn);
+        return;
+      }
+      case 'cursor':
+        if (!meeting.board_open || self.room !== 0 || !mayDraw() || !Number.isFinite(cmd.x) || !Number.isFinite(cmd.y)) deny();
+        this.#toRoom(room, 0, { type: 'cursor', identity: self.identity, name: self.name, x: cmd.x, y: cmd.y }, conn);
+        return;
+      case 'ink': {
+        if (self.role === 'viewer' || !(mayDraw() || this.ink.isSharer(here, self.identity))) deny('主持人没有开放书写');
+        const stroke = this.ink.add(here, self.identity, cmd);
+        this.#toRoom(room, self.room, { type: 'ink', share: cmd.share, strokes: [stroke] }, conn);
+        return;
+      }
+      case 'ink-undo':
+      case 'ink-clear': {
+        if (self.role === 'viewer') deny();
+        const all = cmd.type === 'ink-clear' && cmd.all === true;
+        if (all && !isManager(self.role) && !this.ink.isSharer(here, self.identity)) deny();
+        const ids = cmd.type === 'ink-undo' ? this.ink.undo(here, self.identity, cmd.share) : this.ink.clear(here, cmd.share, all ? null : self.identity);
+        if (ids.length) this.#toRoom(room, self.room, { type: 'ink-remove', share: cmd.share, ids });
+        return;
+      }
+
+      // —— 分组讨论 ——
+      case 'breakout-open': {
+        requireManager();
+        if (meeting.breakout) throw new HttpError(409, 'busy', '已经在分组讨论了');
+        const names = Array.isArray(cmd.names) ? cmd.names.map((n) => str(n).trim().slice(0, 20)) : [];
+        if (names.length < 1 || names.length > BREAKOUT_MAX || names.some((n) => !n)) throw new HttpError(400, 'bad-breakout', `可以分 1–${BREAKOUT_MAX} 组，每组都要有名称`);
+        if (cmd.minutes !== null && !(Number.isInteger(cmd.minutes) && cmd.minutes >= 1 && cmd.minutes <= 480)) throw new HttpError(400, 'bad-breakout', '时长应在 1–480 分钟之间');
+        const assign = Object.entries(cmd.assign ?? {});
+        if (assign.some(([, n]) => !isRoom(n, names.length))) throw new HttpError(400, 'bad-breakout', '分组安排有误');
+        const endsAt = cmd.minutes === null ? null : Date.now() + cmd.minutes * 60_000;
+        db.prepare('UPDATE meetings SET breakout = ? WHERE id = ?').run(JSON.stringify({ names, endsAt }), room);
+        for (const [identity, n] of assign) {
+          const row = participantById(db, room, identity);
+          // 安排期间离开的人直接跳过
+          if (row?.status === 'admitted' && row.role !== 'viewer') this.#move(room, row, n, names.length);
+        }
+        break;
+      }
+      case 'breakout-move': {
+        const groups = breakoutOf(meeting)?.names.length ?? 0;
+        const mine = cmd.identity === self.identity;
+        const target = mine ? self : manageable(cmd.identity);
+        if (target.role === 'viewer' || !isRoom(cmd.room, groups)) deny('没有这个小组');
+        if (mine && !isManager(self.role) && cmd.room !== 0) deny('只有主持人可以换组');
+        this.#move(room, target, cmd.room, groups);
+        break;
+      }
+      case 'breakout-close': {
+        requireManager();
+        const breakout = breakoutOf(meeting);
+        if (!breakout) break;
+        const seconds = isRoom(cmd.seconds, 300) ? cmd.seconds : 0;
+        if (seconds === 0) {
+          this.#finishBreakout(meeting);
+          break;
+        }
+        const endsAt = Math.min(breakout.endsAt ?? Infinity, Date.now() + seconds * 1000);
+        db.prepare('UPDATE meetings SET breakout = ? WHERE id = ?').run(JSON.stringify({ ...breakout, endsAt }), room);
+        break;
+      }
+      case 'breakout-broadcast': {
+        requireManager();
+        const text = str(cmd.text).trim();
+        if (!text || text.length > QUESTION_MAX) throw new HttpError(400, 'bad-text', `消息不能为空，也不能超过 ${QUESTION_MAX} 字`);
+        this.#toAdmitted(room, { type: 'notice', text: `${self.name}：${text}` }, (p) => p.role !== 'viewer' && p.identity !== self.identity);
+        return;
+      }
       default:
         deny('不支持的操作');
     }
     this.#changed(room);
+  }
+
+  #muteOne(meetingId: string, target: ParticipantRow, source: 'microphone' | 'camera'): Promise<void> {
+    return this.#media.mute(roomName(meetingId, target.room), source, { identity: target.identity });
+  }
+
+  /** 改变某人所在的房间。客户端看到后自己换过去；没换的过一会儿由服务器从旧房间断开 */
+  #move(meetingId: string, row: ParticipantRow, to: number, groups: number): void {
+    if (row.room === to) return;
+    this.#db.prepare('UPDATE participants SET room = ?, room_since = ?, hand_at = NULL WHERE identity = ?').run(to, Date.now(), row.identity);
+    this.#evictLater(meetingId, row.identity, groups);
+  }
+
+  #evictLater(meetingId: string, identity: string, groups: number): void {
+    setTimeout(() => {
+      const current = participantById(this.#db, meetingId, identity)?.room;
+      if (current === undefined || meetingById(this.#db, meetingId)?.status !== 'live') return;
+      for (let n = 0; n <= groups; n++) {
+        if (n !== current) this.#media.remove(roomName(meetingId, n), identity).catch(this.#onError);
+      }
+    }, EVICT_DELAY).unref();
+  }
+
+  /** 所有人回主会场，稍后关闭各组的房间 */
+  #finishBreakout(meeting: MeetingRow): void {
+    const groups = breakoutOf(meeting)?.names.length ?? 0;
+    this.#db.prepare('UPDATE meetings SET breakout = NULL WHERE id = ?').run(meeting.id);
+    this.#db.prepare('UPDATE participants SET room = 0, room_since = ?, hand_at = NULL WHERE meeting_id = ? AND room != 0').run(Date.now(), meeting.id);
+    this.#changed(meeting.id);
+    setTimeout(() => {
+      // 期间可能又开了一轮分组，编号会重用
+      if (meetingById(this.#db, meeting.id)?.breakout) return;
+      for (let n = 1; n <= groups; n++) {
+        this.ink.drop(roomName(meeting.id, n));
+        this.#media.closeRoom(roomName(meeting.id, n)).catch(this.#onError);
+      }
+    }, EVICT_DELAY).unref();
   }
 
   #admit(row: ParticipantRow): void {

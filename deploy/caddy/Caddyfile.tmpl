@@ -67,6 +67,8 @@ https://${SITE_HOST}:${SITE_PORT} {
 # 只给本机的录制容器打开合成页面；容器通过 host.docker.internal 访问到这里
 http://:${RECORDER_PORT} {
 	bind 127.0.0.1
+	# 合成页凭一次性钥匙接收白板、批注和表情
+	reverse_proxy /api/ws 127.0.0.1:${SERVER_PORT}
 	root * ${ROOT}/apps/web/dist
 	file_server
 }

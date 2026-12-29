@@ -34,9 +34,38 @@ export type Command =
   /** 请回观众席；观众自己谢绝上台时对自己使用 */
   | { type: 'demote'; identity: string }
   | { type: 'ask'; text: string }
-  | { type: 'answer'; questionId: number; text: string };
+  | { type: 'answer'; questionId: number; text: string }
+  | { type: 'board-open'; open: boolean }
+  /** 改动过的白板元素 */
+  | { type: 'board'; elements: BoardElement[] }
+  | { type: 'cursor'; x: number; y: number }
+  /** 往一笔批注里追加点；第一次出现的 id 就是新的一笔 */
+  | { type: 'ink'; share: string; id: string; color: number; points: number[] }
+  | { type: 'ink-undo'; share: string }
+  /** all 为真时清掉所有人的，只有主持人和共享者可以 */
+  | { type: 'ink-clear'; share: string; all: boolean }
+  /** assign：身份 → 第几组（从 1 开始），没列出的留在主会场 */
+  | { type: 'breakout-open'; names: string[]; assign: Record<string, number>; minutes: number | null }
+  /** room 为 0 表示主会场；对自己使用时，主持人可去任何组，参会者只能回主会场 */
+  | { type: 'breakout-move'; identity: string; room: number }
+  | { type: 'breakout-close'; seconds: number }
+  | { type: 'breakout-broadcast'; text: string };
 
-export type ClientMessage = { type: 'hello'; ticket: string } | { type: 'cmd'; id: number; cmd: Command };
+/** Excalidraw 元素；后端只关心这几个字段，其余原样转发 */
+export interface BoardElement { id: string; type: string; version: number; versionNonce: number; isDeleted: boolean; [key: string]: unknown }
+
+/** 白板允许的元素类型 */
+export const BOARD_TYPES: readonly string[] = ['rectangle', 'diamond', 'ellipse', 'arrow', 'line', 'freedraw', 'text', 'frame'];
+
+export const INK_COLORS = ['#e5484d', '#ffb224', '#30a46c', '#3e8bff'] as const;
+
+/** 一笔批注。坐标是共享画面宽高的比例（0–1），依次为 x、y */
+export interface Stroke { id: string; by: string; color: number; points: number[] }
+
+export const BREAKOUT_MAX = 20;
+export interface Breakout { names: string[]; endsAt: number | null }
+
+export type ClientMessage = { type: 'hello'; ticket: string } | { type: 'recorder'; key: string } | { type: 'cmd'; id: number; cmd: Command };
 
 export interface Person {
   identity: string;
@@ -47,6 +76,8 @@ export interface Person {
   speakAllowed: boolean;
   /** 从观众席请上来的，可以再请回去 */
   promoted: boolean;
+  /** 所在分组，0 为主会场 */
+  room: number;
 }
 
 export interface PersonBrief { identity: string; name: string }
@@ -87,7 +118,11 @@ export interface Question {
 export interface Audience extends PersonBrief { handAt: number | null }
 
 export interface MeetingState {
-  self: { identity: string; role: Role } & PublishRights;
+  /** 服务器时间，用来校正倒计时 */
+  now: number;
+  self: { identity: string; role: Role; draw: boolean; room: number } & PublishRights;
+  boardOpen: boolean;
+  breakout: Breakout | null;
   settings: MeetingSettings;
   people: Person[];
   polls: Poll[];
@@ -119,6 +154,11 @@ export type ServerMessage =
   | { type: 'chat-history'; messages: ChatMessage[] }
   | { type: 'chat'; message: ChatMessage }
   | { type: 'reaction'; identity: string; emoji: string }
+  | { type: 'board'; elements: BoardElement[]; full?: true }
+  | { type: 'cursor'; identity: string; name: string; x: number; y: number }
+  /** full 表示替换现有的全部批注；否则按 id 追加点 */
+  | { type: 'ink'; share: string; strokes: Stroke[]; full?: true }
+  | { type: 'ink-remove'; share: string; ids: string[] }
   | { type: 'ask-unmute'; from: string }
   | { type: 'notice'; text: string }
   | { type: 'ack'; id: number; error?: string };

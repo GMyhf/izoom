@@ -9,6 +9,7 @@
     "build": "npm run assets && vite build"
   },
   "dependencies": {
+    "@excalidraw/excalidraw": "^0.18.1",
     "@izoom/shared": "^0.1.0",
     "@livekit/components-react": "^2.9.26",
     "@livekit/track-processors": "^0.9.1",

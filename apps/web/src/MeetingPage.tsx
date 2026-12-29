@@ -1,6 +1,6 @@
 import { DisconnectReason, RoomEvent, type Room } from 'livekit-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CLOSE, formatMeetingNumber, type JoinResponse, type User } from '@izoom/shared';
+import { CLOSE, formatMeetingNumber, type JoinResponse, type RoomToken, type User } from '@izoom/shared';
 import { api, errorText, RequestError } from './api.ts';
 import { navigate } from './App.tsx';
 import { MeetingLink } from './link.ts';
@@ -15,6 +15,7 @@ type Phase =
   | { kind: 'waiting'; title: string; text: string }
   | { kind: 'in'; room: Room; link: MeetingLink; info: Joined; notices: string[] }
   | { kind: 'rejoining' }
+  | { kind: 'moving'; text: string }
   | { kind: 'left'; title: string; canRejoin: boolean };
 
 const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -23,6 +24,12 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, re
 });
 
 const passcodeFromUrl = () => new URLSearchParams(location.hash.slice(1)).get('pwd') ?? '';
+
+/** 开会期间可能换过设备，换房间时用最新的 */
+const loadDevicePrefs = () => {
+  const { micId, camId, speakerId } = loadPrefs();
+  return { micId, camId, speakerId };
+};
 
 const LEFT_TEXT: Partial<Record<DisconnectReason, string>> = {
   [DisconnectReason.CLIENT_INITIATED]: '你已离开会议',
@@ -78,7 +85,10 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
     const old = linkRef.current;
     if (old && old.ticket === ticket && old.closeCode === undefined) return old;
     old?.close();
-    return (linkRef.current = new MeetingLink(ticket));
+    const link = new MeetingLink(ticket);
+    // 主持人安排了分组、换组或收回：跟着换房间
+    link.subscribe(() => { if (linkRef.current === link) void followRoom(); });
+    return (linkRef.current = link);
   };
   const closeLink = () => {
     linkRef.current?.close();
@@ -109,31 +119,57 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
     }
   };
 
+  /** 当前所在房间（0 为主会场）；null 表示不在任何房间 */
+  const currentRoom = useRef<number | null>(null);
+  const session = useRef<{ info: Joined; prefs: Prefs; signal: AbortSignal } | null>(null);
+  /** 正在连接房间的那次会话；避免同时连两个房间 */
+  const connecting = useRef<AbortSignal | null>(null);
+
   const enter = async (current: Prefs, signal: AbortSignal): Promise<void> => {
     const info = await requestJoin(current, signal);
+    session.current = { info, prefs: current, signal };
+    connecting.current = signal;
     const link = openLink(info.ticket);
+    const connected = await connectRoom(info, current, signal).finally(() => {
+      if (connecting.current === signal) connecting.current = null;
+    });
+    if (connected) setPhase({ kind: 'in', ...connected, link, info });
+    // 连接期间可能又被换了组
+    void followRoom();
+  };
+
+  /** 连上一个房间并按开关状态打开设备；期间被取消则返回 null */
+  const connectRoom = async (target: RoomToken, current: Prefs, signal: AbortSignal): Promise<{ room: Room; notices: string[] } | null> => {
     const room = createRoom(current);
     try {
-      await room.connect(location.origin.replace(/^http/, 'ws'), info.token);
+      await room.connect(location.origin.replace(/^http/, 'ws'), target.token);
     } catch (error) {
       await room.disconnect();
       throw error;
     }
     if (signal.aborted) {
       await room.disconnect();
-      return;
+      return null;
     }
     roomRef.current = room;
+    currentRoom.current = target.room;
 
     room.once(RoomEvent.Disconnected, (reason) => {
+      // 自己换房间时已经把 roomRef 指向别处
+      if (roomRef.current !== room) return;
       roomRef.current = null;
+      currentRoom.current = null;
       if (signal.aborted) return;
-      if (reason === DisconnectReason.PARTICIPANT_REMOVED && linkRef.current?.snapshot.state?.self.role === 'viewer') {
+      const self = linkRef.current?.closeCode === undefined ? linkRef.current?.snapshot.state?.self : undefined;
+      if (reason === DisconnectReason.PARTICIPANT_REMOVED && self?.role === 'viewer') {
         // 被请回观众席，凭据继续有效
-        sessionStorage.setItem(`izoom.watch.${number}`, linkRef.current.ticket);
+        sessionStorage.setItem(`izoom.watch.${number}`, linkRef.current!.ticket);
         sessionStorage.removeItem(ticketKey);
         return navigate(`/w/${number}`);
       }
+      // 换组时动作慢了，被服务器从旧房间断开
+      const evicted = reason === DisconnectReason.PARTICIPANT_REMOVED || reason === DisconnectReason.ROOM_DELETED;
+      if (evicted && self && self.room !== target.room) return void followRoom();
       const text = reason === undefined ? undefined : LEFT_TEXT[reason];
       if (text) {
         closeLink();
@@ -147,7 +183,7 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
     // 麦克风和摄像头各自失败互不影响，也不妨碍入会
     const notices: string[] = [];
     const me = room.localParticipant;
-    const mic = current.mic && info.rights.speak;
+    const mic = current.mic && target.rights.speak;
     if (current.mic && !mic) notices.push('主持人已关闭自行发言，需要发言请举手');
     deviceState.current = { mic, cam: current.cam, blur: current.blur };
     await Promise.all([
@@ -165,7 +201,36 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
         notices.push(deviceErrorText(e, '摄像头'));
       }),
     ]);
-    if (!signal.aborted && roomRef.current === room) setPhase({ kind: 'in', room, link, info, notices });
+    return !signal.aborted && roomRef.current === room ? { room, notices } : null;
+  };
+
+  /** 所在房间与安排不一致时换过去 */
+  const followRoom = async (): Promise<void> => {
+    const link = linkRef.current;
+    const wanted = link?.snapshot.state?.self.room;
+    if (!link || !session.current || wanted === undefined || session.current.signal.aborted || connecting.current === session.current.signal) return;
+    if (roomRef.current && currentRoom.current === wanted) return;
+    const { info, prefs: joined, signal } = session.current;
+    connecting.current = signal;
+    const old = roomRef.current;
+    roomRef.current = null;
+    currentRoom.current = null;
+    const name = wanted === 0 ? '主会场' : (link.snapshot.state?.breakout?.names[wanted - 1] ?? '小组');
+    setPhase({ kind: 'moving', text: wanted === 0 ? '正在回到主会场…' : `正在进入“${name}”…` });
+    let failed: unknown;
+    try {
+      await old?.disconnect();
+      const target = await api.room(number, link.ticket, signal);
+      const connected = await connectRoom(target, { ...joined, ...loadDevicePrefs(), ...deviceState.current }, signal);
+      if (connected) setPhase({ kind: 'in', ...connected, link, info });
+    } catch (error) {
+      failed = error;
+    } finally {
+      if (connecting.current === signal) connecting.current = null;
+    }
+    if (signal.aborted) return;
+    if (failed) void rejoin({ ...joined, ...deviceState.current });
+    else void followRoom();
   };
 
   const deviceState = useRef({ mic: false, cam: false, blur: false });
@@ -222,6 +287,7 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
     case 'in':
       return (
         <RoomView
+          key={phase.room.name}
           room={phase.room} link={phase.link} info={phase.info} initialNotices={phase.notices} prefs={prefs} onPrefs={updatePrefs}
           onDeviceState={(change) => Object.assign(deviceState.current, change)}
         />
@@ -234,6 +300,8 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
           <button onClick={cancel}>返回</button>
         </div>
       );
+    case 'moving':
+      return <div className="page-center"><h1 role="status">{phase.text}</h1></div>;
     case 'rejoining':
       return (
         <div className="page-center">

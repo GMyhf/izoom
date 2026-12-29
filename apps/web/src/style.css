@@ -157,6 +157,21 @@ button.player-note { background: var(--accent); }
 .tabs { display: flex; gap: 4px; flex: none; }
 .tabs button { flex: 1; border-color: transparent; background: none; }
 .tabs [aria-selected=true] { background: #37433f; }
+.ink { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.ink.active { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.ink-tools { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; align-items: center; padding: 6px; border-radius: 8px; background: rgb(0 0 0 / .75); color: #fff; max-width: calc(100% - 16px); }
+.ink-tools button { min-height: 32px; padding: 2px 10px; border-color: transparent; background: #37433f; }
+.ink-tools .swatch { width: 32px; padding: 0; border-radius: 50%; border: 3px solid transparent; }
+.ink-tools .swatch[aria-pressed=true] { border-color: #fff; }
+.focus.board { border-radius: 8px; overflow: hidden; background: #fff; color: #17211f; color-scheme: light; }
+.board-canvas { position: relative; width: 100%; height: 100%; }
+/* 不提供：嵌入网页、Mermaid 转图（依赖的解析库有已知漏洞）、会打开外部网站的素材库 */
+.board-canvas :is([data-testid=toolbar-embeddable], .sidebar-trigger) { display: none; }
+.recorder .board-canvas .layer-ui__wrapper { display: none; }
+.saved-board { height: 100dvh; display: flex; flex-direction: column; }
+.saved-board .board-canvas { flex: 1; min-height: 0; }
+.breakout-status { display: flex; gap: 8px; align-items: center; color: #ffc46b; font-size: .875rem; }
+.breakout-status button { min-height: 28px; padding: 0 10px; color: var(--ink); }
 .recorder .room-body { padding: 8px; }
 .recorder .tile-actions { display: none; }
 

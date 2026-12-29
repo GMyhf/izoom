@@ -4,17 +4,18 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  parseMeetingNumber, type JoinRequest, type JoinResponse, type MeetingInput, type User, type WatchResponse,
+  parseMeetingNumber, type BoardElement, type JoinRequest, type JoinResponse, type MeetingInput, type RoomToken, type User, type WatchResponse,
 } from '@izoom/shared';
 import { createSession, deleteSession, SESSION_MS, newSecret, sessionUser, setPassword, sha256, verifyLogin } from './auth.ts';
 import type { Db } from './db.ts';
 import type { Encoder } from './encoder.ts';
 import { HttpError } from './errors.ts';
+import { TrackSource } from 'livekit-server-sdk';
 import { Hub } from './hub.ts';
 import type { Media } from './livekit.ts';
 import {
-  createMeeting, listMeetings, meetingByNumber, ownMeeting, participantById, participantByTicket, passcodeMatches,
-  registerParticipant, registerViewer, rightsOf, setStatus,
+  allRooms, createMeeting, listMeetings, meetingById, meetingByNumber, ownMeeting, participantById, participantByTicket, passcodeMatches,
+  parseRoomName, registerParticipant, registerViewer, rightsOf, roomName, setStatus, type MeetingRow,
 } from './meetings.ts';
 import { Program } from './program.ts';
 import { recordingRoutes } from './recordings.ts';
@@ -62,13 +63,18 @@ export interface AppOptions {
   logger?: boolean;
 }
 
-export interface App { app: FastifyInstance; program: Program }
+export interface App {
+  app: FastifyInstance;
+  program: Program;
+  /** 找出其实已经散场的会议；定时执行 */
+  sweep: (now?: number) => Promise<void>;
+}
 
 export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDays, freeBytes, logger = false }: AppOptions): App {
   // 只信任本机反向代理带来的客户端地址，防止伪造来源绕过次数限制
   const app = Fastify({ logger, trustProxy: '127.0.0.1', bodyLimit: 64 * 1024, ajv: { customOptions: { coerceTypes: false } } });
   app.register(cookie);
-  app.register(websocket, { options: { maxPayload: 16 * 1024 } });
+  app.register(websocket, { options: { maxPayload: 512 * 1024 } });
   app.removeContentTypeParser('text/plain');
   const onError = (error: unknown) => app.log.error(error);
   const hub: Hub = new Hub(db, media, () => program, uplinkMbps, onError);
@@ -196,7 +202,21 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
     setStatus(db, row.id, 'ended');
     hub.endMeeting(row.id);
     program.poke(row.id);
-    await media.closeRoom(row.id);
+    await Promise.all(allRooms(row).map((name) => media.closeRoom(name)));
+    return { ok: true };
+  });
+
+  // —— 会后查看白板 ——
+  app.get('/api/boards', async (request) => hub.boards.list(requireUser(request).id));
+  app.get<{ Params: { id: string } }>('/api/boards/:id', async (request) => {
+    const row = ownMeeting(db, request.params.id, requireUser(request).id);
+    const board = db.prepare('SELECT elements FROM boards WHERE meeting_id = ?').get(row.id) as { elements: string } | undefined;
+    return { title: row.title, elements: JSON.parse(board?.elements ?? '[]') as BoardElement[] };
+  });
+  app.delete<{ Params: { id: string } }>('/api/boards/:id', async (request) => {
+    const row = ownMeeting(db, request.params.id, requireUser(request).id);
+    if (row.status === 'live') throw new HttpError(409, 'meeting-live', '会议正在进行，请先结束会议');
+    db.prepare('DELETE FROM boards WHERE meeting_id = ?').run(row.id);
     return { ok: true };
   });
 
@@ -206,6 +226,33 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
   app.register(async (scope) => {
     scope.get('/api/ws', { websocket: true }, (socket) => hub.accept(socket));
   });
+
+  /** 主会场或任一分组还有人，会议就在进行 */
+  const isActive = async (meeting: MeetingRow): Promise<boolean> =>
+    (await Promise.all(allRooms(meeting).map((name) => media.isActive(name)))).includes(true);
+
+  /** 房间空了这么久才算散会 */
+  const EMPTY_LIMIT = 2 * MINUTE;
+  const emptySince = new Map<string, number>();
+  const adjourn = (id: string) => {
+    setStatus(db, id, 'idle');
+    hub.boards.release(id);
+    hub.changed(id);
+    program.poke(id);
+  };
+  /** 正常散会由 LiveKit 的事件触发；事件可能丢失，这里兜底 */
+  const sweep = async (now = Date.now()) => {
+    const live = db.prepare(`SELECT * FROM meetings WHERE status = 'live'`).all() as unknown as MeetingRow[];
+    for (const id of emptySince.keys()) if (!live.some((m) => m.id === id)) emptySince.delete(id);
+    for (const meeting of live) {
+      if (await isActive(meeting)) emptySince.delete(meeting.id);
+      else if (!emptySince.has(meeting.id)) emptySince.set(meeting.id, now);
+      else if (now - emptySince.get(meeting.id)! >= EMPTY_LIMIT) adjourn(meeting.id);
+    }
+  };
+  // LiveKit 正在重启时查询会失败，下次再查
+  const sweeper = setInterval(() => void sweep().catch(onError), MINUTE / 2);
+  app.addHook('preClose', async () => clearInterval(sweeper));
 
   // —— 入会 ——
   app.post<{ Params: { number: string }; Body: JoinRequest }>('/api/join/:number', {
@@ -233,11 +280,9 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
 
     if (!isHost && !meeting.join_before_host) {
       // 以 LiveKit 的实际状态为准：webhook 可能丢失，库里的“进行中”会过期
-      const live = meeting.status === 'live' && (await media.isActive(meeting.id));
-      if (!live) {
-        setStatus(db, meeting.id, 'idle');
-        return { status: 'waiting-host', title: meeting.title };
-      }
+      const live = meeting.status === 'live' && (await isActive(meeting));
+      // 这里不改会议状态：服务刚重启时房间也是空的，主持人可能马上回来，交给 sweep 判断
+      if (!live) return { status: 'waiting-host', title: meeting.title };
     }
 
     const returning = !!request.body.ticket && participantByTicket(db, request.body.ticket, meeting.id)?.status === 'admitted';
@@ -247,22 +292,39 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
     });
     if (person.status === 'waiting') return { status: 'waiting-room', title: meeting.title, ticket };
 
-    await media.ensureRoom(meeting.id);
+    // 在分组里刷新页面的人，直接回到所在的组
+    const room = roomName(meeting.id, person.room);
+    await media.ensureRoom(room);
     // 等待期间会议可能刚被结束，重新确认，避免把已结束的会议又打开
     const latest = meetingByNumber(db, meeting.number);
     if (!latest || latest.status === 'ended') {
-      await media.closeRoom(meeting.id);
+      await media.closeRoom(room);
       throw new HttpError(410, 'meeting-ended', '会议已结束');
     }
     setStatus(db, meeting.id, 'live');
     hub.changed(meeting.id);
     const rights = rightsOf(person, latest);
     return {
-      status: 'ok', title: meeting.title, number: meeting.number, role: person.role, rights,
+      status: 'ok', title: meeting.title, number: meeting.number, role: person.role, rights, room: person.room,
       ...(isHost ? { passcode: meeting.passcode, meetingId: meeting.id } : {}),
       identity: person.identity, ticket,
-      token: await media.token(meeting.id, person.identity, person.name, rights),
+      token: await media.token(room, person.identity, person.name, rights),
     };
+  });
+
+  /** 换组：发给当前应在房间的令牌，去哪里以库里的安排为准 */
+  app.post<{ Params: { number: string }; Body: { ticket: string } }>('/api/join/:number/room', {
+    schema: { body: { type: 'object', required: ['ticket'], additionalProperties: false, properties: { ticket: { type: 'string', maxLength: 128 } } } },
+  }, async (request): Promise<RoomToken> => {
+    const meeting = meetingByNumber(db, request.params.number);
+    const person = meeting && participantByTicket(db, request.body.ticket, meeting.id);
+    if (!person || meeting.status !== 'live' || person.status !== 'admitted' || person.role === 'viewer') {
+      throw new HttpError(403, 'forbidden', '你已不在这场会议中');
+    }
+    const rights = rightsOf(person, meeting);
+    const name = roomName(meeting.id, person.room);
+    await media.ensureRoom(name);
+    return { room: person.room, rights, token: await media.token(name, person.identity, person.name, rights) };
   });
 
   // —— 观看直播 ——
@@ -324,23 +386,28 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
       } catch {
         throw new HttpError(401, 'bad-signature', '签名无效');
       }
-      const room = event.room?.name;
+      const { meetingId: room, room: group } = parseRoomName(event.room?.name ?? '');
       const identity = event.participant?.identity;
       if (event.event === 'participant_joined' && identity) {
         // 移出后旧令牌在过期前仍能连上，这里再拦一次；录制等内部成员不在表里，不受影响
         const person = room ? participantById(db, room, identity) : undefined;
-        if (room && person && (person.status !== 'admitted' || person.role === 'viewer')) {
-          await media.remove(room, identity);
+        if (room && person && (person.status !== 'admitted' || person.role === 'viewer' || person.room !== group)) {
+          await media.remove(roomName(room, group), identity);
           return { ok: true };
         }
         db.prepare('UPDATE participants SET joined_at = COALESCE(joined_at, ?), left_at = NULL WHERE identity = ?').run(Date.now(), identity);
       } else if (event.event === 'participant_left' && identity) {
-        db.prepare('UPDATE participants SET left_at = ?, hand_at = NULL WHERE identity = ?').run(Date.now(), identity);
+        // 换组时也会离开旧房间，那不算离会
+        db.prepare('UPDATE participants SET left_at = ?, hand_at = NULL WHERE identity = ? AND room = ?').run(Date.now(), identity, group);
         if (room) hub.changed(room);
       } else if (event.event === 'room_finished' && room) {
         // 结束事件可能晚于重新开会到达，确认房间真的没了再改状态
-        if (!(await media.isActive(room))) setStatus(db, room, 'idle');
+        const meeting = meetingById(db, room);
+        if (meeting && !(await isActive(meeting))) adjourn(room);
         program.poke(room);
+      } else if (room && identity && event.track?.source === TrackSource.SCREEN_SHARE) {
+        if (event.event === 'track_published') hub.shareStarted(room, group, identity, event.track.sid);
+        else if (event.event === 'track_unpublished') hub.ink.shareStopped(roomName(room, group), event.track.sid);
       } else if (event.event.startsWith('egress_') && event.egressInfo?.roomName) {
         program.poke(event.egressInfo.roomName);
       }
@@ -348,6 +415,6 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
     });
   });
 
-  return { app, program };
+  return { app, program, sweep };
 }
 

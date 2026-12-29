@@ -7,7 +7,7 @@ import { afterEach, beforeEach } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import { AccessToken } from 'livekit-server-sdk';
 import type { JoinResponse, Meeting } from '@izoom/shared';
-import { buildApp } from '../src/app.ts';
+import { buildApp, type App } from '../src/app.ts';
 import { createUser } from '../src/auth.ts';
 import { openDb, type Db } from '../src/db.ts';
 import type { Encoder } from '../src/encoder.ts';
@@ -64,6 +64,7 @@ class FakeEncoder implements Encoder {
 
 export const disk = { free: Infinity };
 export let program: Program;
+export let sweep: App['sweep'];
 export let encoder: FakeEncoder;
 export let dataDir: string;
 export let db: Db;
@@ -77,7 +78,7 @@ beforeEach(async () => {
   encoder = new FakeEncoder();
   dataDir = await mkdtemp(path.join(tmpdir(), 'izoom-test-'));
   for (const dir of ['program', 'live', 'recordings']) await mkdir(path.join(dataDir, dir));
-  ({ app, program } = buildApp({ db, media, encoder, dataDir, uplinkMbps: 80, recordingDays: 30, freeBytes: async () => disk.free }));
+  ({ app, program, sweep } = buildApp({ db, media, encoder, dataDir, uplinkMbps: 80, recordingDays: 30, freeBytes: async () => disk.free }));
   // WebSocket 测试走真实端口
   await app.listen({ host: '127.0.0.1', port: 0 });
   await createUser(db, 'teacher', '王老师', PASSWORD);

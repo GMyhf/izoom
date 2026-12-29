@@ -1,10 +1,16 @@
-// 背景虚化用到的 wasm 随站点一起发布，不从境外 CDN 加载
+// 背景虚化的 wasm 和白板字体随站点一起发布，不从境外 CDN 加载
 import { cpSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
-const require = createRequire(createRequire(import.meta.url).resolve('@livekit/track-processors'));
-const wasm = path.join(path.dirname(require.resolve('@mediapipe/tasks-vision')), 'wasm');
-const target = path.resolve(import.meta.dirname, '../public/segmenter/wasm');
-mkdirSync(target, { recursive: true });
-cpSync(wasm, target, { recursive: true });
+const here = createRequire(import.meta.url);
+const processors = createRequire(here.resolve('@livekit/track-processors'));
+const copies = [
+  [path.join(path.dirname(processors.resolve('@mediapipe/tasks-vision')), 'wasm'), '../public/segmenter/wasm'],
+  [path.join(path.dirname(here.resolve('@excalidraw/excalidraw')), '../prod/fonts'), '../public/board/fonts'],
+];
+for (const [from, to] of copies) {
+  const target = path.resolve(import.meta.dirname, to);
+  mkdirSync(target, { recursive: true });
+  cpSync(from, target, { recursive: true });
+}

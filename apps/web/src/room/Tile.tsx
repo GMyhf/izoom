@@ -2,6 +2,7 @@ import { isTrackReference, useIsSpeaking, useParticipantInfo, VideoTrack, type T
 import { ConnectionQuality, ParticipantEvent, Track, type Participant } from 'livekit-client';
 import { memo, useEffect, useRef, useState } from 'react';
 import { useMeeting } from './context.ts';
+import { InkLayer } from './InkLayer.tsx';
 import { FullscreenIcon, MicOffIcon, PinIcon } from '../icons.tsx';
 
 const COLORS = ['#39615a', '#5a4a78', '#7a4b3a', '#3d5a80', '#6b5b2e', '#7a3f5c'];
@@ -28,9 +29,9 @@ function useParticipantState(participant: Participant) {
   return { micOn: participant.isMicrophoneEnabled, weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost };
 }
 
-interface Props { trackRef: TrackReferenceOrPlaceholder; pinned: boolean; onPin: () => void }
+interface Props { trackRef: TrackReferenceOrPlaceholder; focused: boolean; pinned: boolean; onPin: () => void }
 
-export const Tile = memo(function Tile({ trackRef, pinned, onPin }: Props) {
+export const Tile = memo(function Tile({ trackRef, focused, pinned, onPin }: Props) {
   const { participant, source } = trackRef;
   const { name = '' } = useParticipantInfo({ participant });
   const speaking = useIsSpeaking(participant);
@@ -50,6 +51,7 @@ export const Tile = memo(function Tile({ trackRef, pinned, onPin }: Props) {
         : <span className="avatar" style={{ background: colorOf(participant.identity) }}>{initials(name)}</span>}
       {!screen && hands.has(participant.identity) && <span className="tile-hand" role="img" aria-label="已举手">✋</span>}
       {reaction && <span key={reaction.key} className="tile-reaction" role="img" aria-label="回应">{reaction.emoji}</span>}
+      {screen && isTrackReference(trackRef) && <InkLayer key={trackRef.publication.trackSid} share={trackRef.publication.trackSid} mine={participant.isLocal} toolbar={focused} />}
       <div className="tile-name">
         {!screen && !micOn && <MicOffIcon />}
         <span>{label}</span>

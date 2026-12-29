@@ -76,6 +76,7 @@ export function People() {
           <Setting name="locked" label="锁定会议，不再让新人加入" />
           <Setting name="allowUnmute" label="允许参会者自行解除静音" />
           <Setting name="allowShare" label="允许参会者共享屏幕" />
+          <Setting name="allowDraw" label="允许参会者书写（白板和批注）" />
           <Setting name="allowChat" label="允许参会者群聊" />
           <Setting name="allowAudienceChat" label="允许观众聊天" />
           {state.removed.length > 0 && (

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { parseMeetingNumber, type User } from '@izoom/shared';
 import { api } from './api.ts';
+import { BoardPage } from './Boards.tsx';
 import { Home } from './Home.tsx';
 import { MeetingPage } from './MeetingPage.tsx';
 import { SharedPage } from './Recordings.tsx';
@@ -24,8 +25,9 @@ export function App() {
   }, []);
 
   if (user === undefined) return <div className="page-center muted">加载中…</div>;
-  const [, page, value = ''] = /^\/([jwr])\/([^/]+)\/?$/.exec(path) ?? [];
+  const [, page, value = ''] = /^\/([jwrb])\/([^/]+)\/?$/.exec(path) ?? [];
   if (page === 'r') return <SharedPage key={value} shareKey={value} />;
+  if (page === 'b') return <BoardPage key={value} id={value} />;
   const number = page ? parseMeetingNumber(decodeURIComponent(value)) : null;
   if (number && page === 'j') return <MeetingPage key={number} number={number} user={user} />;
   if (number) return <WatchPage key={number} number={number} user={user} />;

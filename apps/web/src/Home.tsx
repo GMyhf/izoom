@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { formatMeetingNumber, LIMITS, parseMeetingNumber, type Meeting, type User } from '@izoom/shared';
 import { api, errorText, inviteLink, RequestError } from './api.ts';
 import { navigate } from './App.tsx';
+import { MyBoards } from './Boards.tsx';
 import { MyRecordings } from './Recordings.tsx';
 
 export function Home({ user, onUser }: { user: User | null; onUser: (user: User | null) => void }) {
@@ -19,7 +20,7 @@ export function Home({ user, onUser }: { user: User | null; onUser: (user: User 
       </header>
       <main className="home-main">
         <JoinForm />
-        {user ? <div className="home-column"><MyMeetings onSignedOut={() => onUser(null)} /><MyRecordings /></div> : <LoginForm onUser={onUser} />}
+        {user ? <div className="home-column"><MyMeetings onSignedOut={() => onUser(null)} /><MyRecordings /><MyBoards /></div> : <LoginForm onUser={onUser} />}
       </main>
     </div>
   );

@@ -57,6 +57,8 @@ export type JoinResponse =
       meetingId?: string;
       role: Role;
       rights: PublishRights;
+      /** 所在分组，0 为主会场 */
+      room: number;
       identity: string;
       ticket: string;
       token: string;
@@ -82,6 +84,11 @@ export interface Recording {
 }
 
 export interface SharedRecording { title: string; startedAt: number; durationMs: number }
+
+/** 进入当前所在的房间（主会场或分组）；去哪里由后端决定 */
+export interface RoomToken { room: number; token: string; rights: PublishRights }
+
+export interface BoardInfo { meetingId: string; title: string; updatedAt: number }
 
 export interface ApiError {
   code: string;

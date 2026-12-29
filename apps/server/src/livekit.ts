@@ -19,8 +19,8 @@ export interface Media {
   /** 静音指定来源；identities 不给表示房间里所有人，except 里的人除外 */
   mute(room: string, source: 'microphone' | 'camera', target: { identity: string } | { except: Set<string> }): Promise<void>;
   remove(room: string, identity: string): Promise<void>;
-  /** 开始合成画面，切片写到录制容器的 /out/<runId>/；返回 egress 编号 */
-  startEgress(room: string, runId: string): Promise<string>;
+  /** 开始合成画面；key 让合成页能接入会议消息。切片写到录制容器的 /out/<runId>/；返回 egress 编号 */
+  startEgress(room: string, runId: string, key: string): Promise<string>;
   egressState(egressId: string): Promise<{ running: boolean; error?: string }>;
   stopEgress(egressId: string): Promise<void>;
   /** 停掉这个房间里正在运行的所有合成 */
@@ -91,13 +91,13 @@ export function createMedia(config: Config): Media {
           .map((t) => ignoreMissing(rooms.mutePublishedTrack(room, p.identity, t.sid, true)))));
     },
     remove: (room, identity) => ignoreMissing(rooms.removeParticipant(room, identity)),
-    async startEgress(room, runId) {
+    async startEgress(room, runId, key) {
       const info = await egress.startRoomCompositeEgress(room, {
         segments: new SegmentedFileOutput({
           filenamePrefix: `/out/${runId}/seg`, playlistName: 'index.m3u8', livePlaylistName: 'live.m3u8', segmentDuration: SEGMENT_SECONDS,
         }),
       }, {
-        customBaseUrl: config.recorderUrl,
+        customBaseUrl: `${config.recorderUrl}?key=${key}`,
         encodingOptions: new EncodingOptions({
           width: 1280, height: 720, framerate: 30, videoCodec: VideoCodec.H264_MAIN, videoBitrate: 2000,
           audioCodec: AudioCodec.AAC, audioBitrate: 96, audioFrequency: 48000, keyFrameInterval: SEGMENT_SECONDS,

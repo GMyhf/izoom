@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 import { remote } from './remote.ts';
 
 // 默认测试环境，不影响正式环境里正在开的会；地址从那台机器的 .env 里取，不写进仓库
-process.env.IZOOM_URL ??= remote(`. ./.env && echo "https://$SITE_HOST:$SITE_PORT"`).trim();
+process.env.IZOOM_URL ??= `https://${remote(`sed -n 's/^SITE_HOST=//p; s/^SITE_PORT=//p' .env | paste -sd: -`).trim()}`;
 
 export default defineConfig({
   testDir: '.',

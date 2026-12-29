@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CLOSE, type Command, type JoinResponse } from '@izoom/shared';
 import { Client, guest, joinAs, settle, start, until } from './client.ts';
-import { joinOk, media, post, webhook } from './helpers.ts';
+import { db, joinOk, media, post, sweep, webhook } from './helpers.ts';
 
 test('连接：凭据无效会被断开，第二个连接顶掉第一个', async () => {
   assert.equal((await Client.open('forged')).closed, CLOSE.badTicket);
@@ -203,8 +203,33 @@ test('人都走后再开会：重新过门禁，限制和任命清零，等候�
 
   const back = await Client.open((await joinOk(meeting, { name: '王老师' }, cookie)).ticket);
   await settle();
-  assert.deepEqual(back.state.settings, { waitingRoom: true, locked: false, allowShare: true, allowUnmute: true, allowChat: true, allowAudienceChat: true });
+  assert.deepEqual(back.state.settings, { waitingRoom: true, locked: false, allowShare: true, allowUnmute: true, allowChat: true, allowAudienceChat: true, allowDraw: true });
   assert.deepEqual(back.state.waiting.map((w) => w.name), ['小红']);
   assert.equal(waiting.closed, undefined);
   assert.equal((await joinAs(meeting, '甲', a.info.ticket)).json().status, 'waiting-room');
+});
+
+test('服务重启后访客先回来：会议设置和任命不丢；一直没人才算散会', async () => {
+  const { meeting, cookie, host } = await start();
+  const a = await guest(meeting, '甲');
+  await host.ok({ type: 'set-cohost', identity: a.id, cohost: true });
+  await host.ok({ type: 'settings', change: { allowShare: false } });
+  media.rooms.clear();
+  assert.equal((await joinAs(meeting, '甲', a.info.ticket)).json().status, 'waiting-host');
+  await sweep(0);
+  await sweep(60_000);
+  await joinOk(meeting, { name: '王老师' }, cookie);
+  const back = (await joinAs(meeting, '甲', a.info.ticket)).json();
+  assert.deepEqual([back.status, back.role], ['ok', 'cohost']);
+  await settle();
+  assert.equal(host.state.settings.allowShare, false);
+
+  const status = () => (db.prepare('SELECT status FROM meetings').get() as { status: string }).status;
+  await sweep(300_000);
+  media.rooms.clear();
+  await sweep(400_000);
+  await sweep(500_000);
+  assert.equal(status(), 'live');
+  await sweep(520_000);
+  assert.equal(status(), 'idle');
 });

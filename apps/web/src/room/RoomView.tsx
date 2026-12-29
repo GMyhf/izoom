@@ -4,11 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { formatMeetingNumber, isManager, REACTIONS, type Command, type JoinResponse } from '@izoom/shared';
 import { api, errorText, watchLink } from '../api.ts';
 import { CopyButton, inviteText } from '../Home.tsx';
-import { CamIcon, CamOffIcon, CaretIcon, ChatIcon, CloseIcon, GridIcon, InviteIcon, LeaveIcon, MicIcon, MicOffIcon, PeopleIcon, PollIcon, ReactIcon, QuestionIcon, RecordIcon, ShareIcon, SpeakerViewIcon } from '../icons.tsx';
+import { BoardIcon, CamIcon, CamOffIcon, CaretIcon, ChatIcon, CloseIcon, GridIcon, InviteIcon, LeaveIcon, MicIcon, MicOffIcon, PeopleIcon, PollIcon, ReactIcon, QuestionIcon, RecordIcon, ShareIcon, SpeakerViewIcon } from '../icons.tsx';
 import type { MeetingLink } from '../link.ts';
 import { applyBlur, canPickSpeaker, canShareScreen, deviceErrorText, screenShareOptions, type Prefs } from '../media.ts';
 import { Chat } from './Chat.tsx';
-import { MeetingContext } from './context.ts';
+import { Breakout, useCountdown } from './Breakout.tsx';
+import { MeetingContext, useMeeting, useReactions } from './context.ts';
 import { useDevices } from './devices.ts';
 import { People } from './People.tsx';
 import { Polls } from './Polls.tsx';
@@ -35,15 +36,16 @@ export function RoomView(props: Props) {
   );
 }
 
-type Panel = 'people' | 'chat' | 'questions' | 'polls';
-const PANEL_TITLE: Record<Panel, string> = { people: '参会者', chat: '聊天', questions: '提问', polls: '投票' };
+type Panel = 'people' | 'chat' | 'questions' | 'polls' | 'breakout';
+const PANEL_TITLE: Record<Panel, string> = { people: '参会者', chat: '聊天', questions: '提问', polls: '投票', breakout: '分组讨论' };
 
 function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceState }: Props) {
   const [view, setView] = useState<View>('gallery');
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [menu, setMenu] = useState<'mic' | 'cam' | 'invite' | 'react' | 'record' | 'leave' | null>(null);
+  const [menu, setMenu] = useState<'mic' | 'cam' | 'invite' | 'react' | 'record' | 'collab' | 'leave' | null>(null);
   const [askedBy, setAskedBy] = useState<string | null>(null);
-  const [reactions, setReactions] = useState<Map<string, { emoji: string; key: number }>>(new Map());
+  const reactions = useReactions(link);
+  const [showOwnShare, setShowOwnShare] = useState(false);
   const { state: meeting, chat, connected } = useSyncExternalStore(link.subscribe, link.getSnapshot);
   const [notices, setNotices] = useState(() => initialNotices.map((text, id) => ({ id, text })));
   const [audioBlocked, setAudioBlocked] = useState(!room.canPlaybackAudio);
@@ -79,19 +81,11 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
   const manager = isManager(meeting?.self.role ?? info.role);
   const handUp = !!meeting?.people.find((p) => p.identity === info.identity)?.handAt;
   const hands = useMemo(() => new Set(meeting?.people.filter((p) => p.handAt).map((p) => p.identity)), [meeting]);
-  const context = useMemo(() => ({ state: meeting, hands, reactions, send }), [meeting, hands, reactions, send]);
+  const context = useMemo(() => ({ link, state: meeting, hands, reactions, send }), [link, meeting, hands, reactions, send]);
 
   useEffect(() => link.onEvent((event) => {
-    if (event.type === 'ask-unmute') return setAskedBy(event.from);
-    if (event.type === 'notice') return notify(event.text);
-    const key = Date.now() + Math.random();
-    setReactions((old) => new Map(old).set(event.identity, { emoji: event.emoji, key }));
-    setTimeout(() => setReactions((old) => {
-      if (old.get(event.identity)?.key !== key) return old;
-      const next = new Map(old);
-      next.delete(event.identity);
-      return next;
-    }), 5000);
+    if (event.type === 'ask-unmute') setAskedBy(event.from);
+    else if (event.type === 'notice') notify(event.text);
   }), [link]);
 
   // 未读：面板没打开时收到的别人的消息
@@ -263,8 +257,9 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
         <strong>{info.title}</strong>
         <span className="num muted">{formatMeetingNumber(info.number)}</span>
         {(state !== ConnectionState.Connected || (meeting && !connected)) && <span className="reconnecting" role="status">网络不稳，正在重连…</span>}
-        {recording !== 'off' && <span className="on-air">● {recording === 'on' ? '录制中' : '正在启动录制…'}</span>}
+        {recording !== 'off' && <span className="on-air">● {recording === 'on' ? '录制中' : meeting?.breakout ? '录制等待主会场有人' : '正在启动录制…'}</span>}
         {live !== 'off' && <span className="on-air">● {live === 'on' ? `直播中，${meeting!.program.viewers} 人观看` : '正在启动直播…'}</span>}
+        {!!meeting?.breakout && <BreakoutStatus />}
         {meeting?.settings.locked && <span className="muted">已锁定</span>}
         <span className="room-bar-actions">
           {info.passcode && (
@@ -283,7 +278,7 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
       </header>
 
       {sharing && (
-        <div className="banner">你正在共享屏幕 <button className="danger" onClick={toggleShare}>停止共享</button></div>
+        <div className="banner">你正在共享屏幕 <button onClick={() => setShowOwnShare(!showOwnShare)}>{showOwnShare ? '隐藏画面' : '查看画面和批注'}</button><button className="danger" onClick={toggleShare}>停止共享</button></div>
       )}
       {audioBlocked && (
         <div className="banner">浏览器拦住了会议声音 <button className="primary" onClick={() => void room.startAudio()}>播放声音</button></div>
@@ -296,7 +291,7 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
       )}
 
       <div className="room-body">
-        <Stage view={view} />
+        <Stage view={view} showOwnShare={sharing && showOwnShare} />
         {panel && (
           <aside className="side" aria-label={PANEL_TITLE[panel]}>
             <h2>{PANEL_TITLE[panel]}{panel === 'people' && `（${participants.length}）`}<button className="icon" aria-label={`关闭${PANEL_TITLE[panel]}`} onClick={() => setPanel(null)}><CloseIcon /></button></h2>
@@ -304,6 +299,7 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
             {panel === 'chat' && <Chat messages={chat} />}
             {panel === 'questions' && <Questions />}
             {panel === 'polls' && <Polls />}
+            {panel === 'breakout' && <Breakout />}
           </aside>
         )}
       </div>
@@ -354,6 +350,17 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
         <button className={panel === 'polls' ? 'active' : ''} aria-expanded={panel === 'polls'} onClick={() => togglePanel('polls')}><PollIcon /><span>投票</span></button>
         {manager && meeting && (
           <div className="split">
+            <button className={meeting.boardOpen || meeting.breakout ? 'active' : ''} aria-expanded={menu === 'collab'} onClick={() => toggleMenu('collab')}><BoardIcon /><span>协作</span></button>
+            {menu === 'collab' && (
+              <div className="menu">
+                <button onClick={() => { setMenu(null); void send({ type: 'board-open', open: !meeting.boardOpen }); }}>{meeting.boardOpen ? '关闭白板' : '打开白板'}</button>
+                <button onClick={() => { setMenu(null); setPanel('breakout'); }}>分组讨论</button>
+              </div>
+            )}
+          </div>
+        )}
+        {manager && meeting && (
+          <div className="split">
             <button className={recording !== 'off' || live !== 'off' ? 'active' : ''} aria-expanded={menu === 'record'} onClick={() => toggleMenu('record')}><RecordIcon /><span>录制与直播</span></button>
             {menu === 'record' && (
               <div className="menu right">
@@ -378,6 +385,20 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
       </footer>
     </div>
     </MeetingContext.Provider>
+  );
+}
+
+/** 分组期间显示自己在哪、还剩多久，以及回主会场的按钮 */
+function BreakoutStatus() {
+  const { state, send } = useMeeting();
+  const { names, endsAt } = state!.breakout!;
+  const { room, identity } = state!.self;
+  const left = useCountdown(endsAt);
+  return (
+    <span className="breakout-status">
+      {room ? names[room - 1] : '主会场，分组讨论中'}{left && <span className="num"> · 剩余 {left}</span>}
+      {room > 0 && <button onClick={() => send({ type: 'breakout-move', identity, room: 0 })}>回主会场</button>}
+    </span>
   );
 }
 

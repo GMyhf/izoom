@@ -18,11 +18,14 @@ export class Client {
     socket.on('close', (code) => { this.closed = code; });
   }
 
-  static async open(ticket: string): Promise<Client> {
+  static open(ticket: string): Promise<Client> { return Client.#connect({ type: 'hello', ticket }); }
+  static recorder(key: string): Promise<Client> { return Client.#connect({ type: 'recorder', key }); }
+
+  static async #connect(hello: object): Promise<Client> {
     const { port } = app.server.address() as AddressInfo;
     const client = new Client(new WebSocket(`ws://127.0.0.1:${port}/api/ws`));
     await once(client.#socket, 'open');
-    client.#socket.send(JSON.stringify({ type: 'hello', ticket }));
+    client.#socket.send(JSON.stringify(hello));
     await until(() => client.closed !== undefined || client.messages.some((m) => m.type === 'state' || m.type === 'waiting'));
     return client;
   }

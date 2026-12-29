@@ -14,6 +14,8 @@ export interface MeetingSettings {
   allowChat: boolean;
   /** 观众能否发言到聊天区 */
   allowAudienceChat: boolean;
+  /** 参会者能否在白板和共享画面上书写 */
+  allowDraw: boolean;
 }
 
 export const isManager = (role: Role): boolean => role === 'host' || role === 'cohost';
@@ -35,6 +37,8 @@ export function publishRights(role: Role, settings: MeetingSettings, speakAllowe
   if (role === 'viewer') return { speak: false, share: false };
   return { speak: settings.allowUnmute || speakAllowed, share: settings.allowShare };
 }
+
+export const canDraw = (role: Role, settings: MeetingSettings): boolean => isManager(role) || (role === 'participant' && settings.allowDraw);
 
 export function canChat(role: Role, settings: MeetingSettings, target: Role | 'everyone' | 'audience'): boolean {
   if (role === 'viewer') return target === 'audience' && settings.allowAudienceChat;

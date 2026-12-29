@@ -8,7 +8,7 @@ import { HttpError } from './errors.ts';
 import type { Media } from './livekit.ts';
 import { meetingById, type MeetingRow } from './meetings.ts';
 
-export interface RunRow { id: string; meeting_id: string; egress_id: string; started_at: number; ended_at: number | null }
+export interface RunRow { id: string; meeting_id: string; egress_id: string; started_at: number; ended_at: number | null; key: string | null }
 export interface RecordingRow {
   id: string; meeting_id: string | null; host_user_id: string; title: string; status: 'recording' | 'processing' | 'ready' | 'failed';
   started_at: number; stopped_at: number | null; duration_ms: number; size: number; share_key: string | null; keep: number;
@@ -151,6 +151,11 @@ export class Program {
     };
   }
 
+  /** 合成页的钥匙属于哪场会议；合成结束后作废 */
+  recorderMeeting(key: string): string | undefined {
+    return (this.#o.db.prepare('SELECT meeting_id FROM runs WHERE key = ? AND ended_at IS NULL').get(key) as { meeting_id: string } | undefined)?.meeting_id;
+  }
+
   /** 观众播放列表所在目录和地址里的钥匙 */
   liveOutput(meetingId: string): { dir: string; key: string } | null {
     const live = this.#work.get(meetingId)?.live;
@@ -266,15 +271,18 @@ export class Program {
 
   async #startRun(meetingId: string, work: Work): Promise<RunRow | undefined> {
     const id = newId();
+    const key = newSecret();
     const dir = path.join(this.#programDir, id);
+    // 大家都在分组里时主会场是空的，没有可合成的画面；等人回来再开始，不算失败
+    if (!(await this.#o.media.isActive(meetingId))) return undefined;
     // 上次启动请求超时，其实可能已经启动了；没人管的合成会占着名额，先清掉
     if (work.failures > 0) await this.#o.media.stopRoomEgress(meetingId);
     await mkdir(dir, { recursive: true });
     // 录制容器以另一个用户身份写入；上层 data/ 目录只有本用户能进
     await chmod(dir, 0o777);
     try {
-      const egressId = await this.#o.media.startEgress(meetingId, id);
-      this.#o.db.prepare('INSERT INTO runs (id, meeting_id, egress_id, started_at) VALUES (?, ?, ?, ?)').run(id, meetingId, egressId, Date.now());
+      const egressId = await this.#o.media.startEgress(meetingId, id, key);
+      this.#o.db.prepare('INSERT INTO runs (id, meeting_id, egress_id, started_at, key) VALUES (?, ?, ?, ?, ?)').run(id, meetingId, egressId, Date.now(), key);
       return this.#activeRun(meetingId);
     } catch (error) {
       this.#o.onError(error);

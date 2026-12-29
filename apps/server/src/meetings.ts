@@ -1,7 +1,7 @@
 import { randomInt, timingSafeEqual } from 'node:crypto';
 import {
   cleanName, LIMITS, publishRights,
-  type Meeting, type MeetingInput, type MeetingSettings, type MeetingStatus, type PublishRights, type Role, type User,
+  type Breakout, type Meeting, type MeetingInput, type MeetingSettings, type MeetingStatus, type PublishRights, type Role, type User,
 } from '@izoom/shared';
 import { newId, newSecret, sha256 } from './auth.ts';
 import type { Db } from './db.ts';
@@ -13,6 +13,7 @@ export interface MeetingRow {
   status: MeetingStatus; created_at: number; started_at: number | null; ended_at: number | null;
   waiting_room: number; locked: number; allow_share: number; allow_unmute: number; allow_chat: number;
   allow_audience_chat: number; watch_passcode: string; live_on: number;
+  allow_draw: number; board_open: number; breakout: string | null;
 }
 
 export interface ParticipantRow {
@@ -20,6 +21,7 @@ export interface ParticipantRow {
   ticket_hash: string; created_at: number; joined_at: number | null; left_at: number | null;
   status: 'new' | 'waiting' | 'admitted' | 'removed'; admitted_at: number | null; client_hash: string | null;
   hand_at: number | null; speak_allowed: number; promoted: number;
+  room: number; room_since: number;
 }
 
 export const toMeeting = (row: MeetingRow): Meeting => ({
@@ -31,14 +33,28 @@ export const toMeeting = (row: MeetingRow): Meeting => ({
 export const settingsOf = (row: MeetingRow): MeetingSettings => ({
   waitingRoom: row.waiting_room === 1, locked: row.locked === 1, allowShare: row.allow_share === 1,
   allowUnmute: row.allow_unmute === 1, allowChat: row.allow_chat === 1, allowAudienceChat: row.allow_audience_chat === 1,
+  allowDraw: row.allow_draw === 1,
 });
 
+/** 小组里不受主会场的发言和共享限制 */
 export const rightsOf = (person: ParticipantRow, meeting: MeetingRow): PublishRights =>
-  publishRights(person.role, settingsOf(meeting), person.speak_allowed === 1);
+  person.room > 0 ? { speak: true, share: true } : publishRights(person.role, settingsOf(meeting), person.speak_allowed === 1);
+
+export const breakoutOf = (row: MeetingRow): Breakout | null => (row.breakout ? JSON.parse(row.breakout) as Breakout : null);
+
+/** LiveKit 房间名：主会场就是会议编号，分组加后缀。会议编号是 base64url，不含冒号 */
+export const roomName = (meetingId: string, room: number): string => (room > 0 ? `${meetingId}:${room}` : meetingId);
+export function parseRoomName(name: string): { meetingId: string; room: number } {
+  const [meetingId, room = '0'] = name.split(':');
+  return { meetingId, room: Number(room) };
+}
+/** 会议可能用到的全部房间 */
+export const allRooms = (row: MeetingRow): string[] =>
+  Array.from({ length: (breakoutOf(row)?.names.length ?? 0) + 1 }, (_, i) => roomName(row.id, i));
 
 const SETTING_COLUMNS: Record<keyof MeetingSettings, string> = {
   waitingRoom: 'waiting_room', locked: 'locked', allowShare: 'allow_share', allowUnmute: 'allow_unmute', allowChat: 'allow_chat',
-  allowAudienceChat: 'allow_audience_chat',
+  allowAudienceChat: 'allow_audience_chat', allowDraw: 'allow_draw',
 };
 
 export function updateSettings(db: Db, meetingId: string, change: Partial<MeetingSettings>): void {
@@ -101,14 +117,15 @@ export function setStatus(db: Db, id: string, status: MeetingStatus): void {
     db.prepare(`UPDATE meetings SET status = 'ended', ended_at = ? WHERE id = ?`).run(now, id);
   } else {
     // 人都走了：下次开会重新过门禁，临时任命和限制也一并清掉
-    const { changes } = db.prepare(`UPDATE meetings SET status = 'idle', locked = 0, allow_share = 1, allow_unmute = 1, allow_chat = 1, allow_audience_chat = 1
+    const { changes } = db.prepare(`UPDATE meetings SET status = 'idle', locked = 0, allow_share = 1, allow_unmute = 1, allow_chat = 1, allow_audience_chat = 1,
+                                    allow_draw = 1, board_open = 0, breakout = NULL
                                     WHERE id = ? AND status = 'live'`).run(id);
     if (changes) {
       // 还连着的等候者和观众保持原状，主持人回来后接着用；请上台的观众回到观众席
       db.prepare(`UPDATE participants SET
                   status = CASE WHEN status = 'waiting' OR (status = 'admitted' AND (role = 'viewer' OR promoted = 1)) THEN status ELSE 'new' END,
                   role = CASE WHEN promoted = 1 THEN 'viewer' WHEN role = 'cohost' THEN 'participant' ELSE role END,
-                  hand_at = NULL, speak_allowed = 0, promoted = 0 WHERE meeting_id = ?`).run(id);
+                  hand_at = NULL, speak_allowed = 0, promoted = 0, room = 0 WHERE meeting_id = ?`).run(id);
     }
   }
 }

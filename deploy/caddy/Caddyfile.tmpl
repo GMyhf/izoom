@@ -14,7 +14,13 @@
 ${SITE_ADDRESSES} {
 	bind ${SITE_BIND}
 	# 测试期用自签证书；拿到正式域名后改为 DNS 验证申请
-	tls internal
+	# 默认 12 小时一换，换一次浏览器里点过的信任就作废，开着的会议页也连不回来，所以签一年
+	tls {
+		issuer internal {
+			lifetime 8760h
+			sign_with_root
+		}
+	}
 	encode zstd gzip
 
 	header {

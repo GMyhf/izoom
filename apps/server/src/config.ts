@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '../../..');
+const mac = process.platform === 'darwin';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -21,6 +22,8 @@ export interface Config {
   uplinkMbps: number;
   dataDir: string;
   ffmpeg: string;
+  /** 直播转码用的编码器；没指定就在 ffmpeg 支持的里面挑 */
+  videoEncoder: string | undefined;
   /** 录制组件打开的合成页面，从容器里访问 */
   recorderUrl: string;
   /** 第二份数据库备份放在哪里，最好是另一块盘或 NAS；目录要事先建好 */
@@ -45,8 +48,10 @@ export function loadConfig(): Config {
     maxParticipants: Number(process.env.MAX_PARTICIPANTS ?? 30),
     uplinkMbps: Number(process.env.UPLINK_MBPS ?? 80),
     dataDir,
-    ffmpeg: process.env.FFMPEG ?? '/opt/homebrew/bin/ffmpeg',
-    recorderUrl: process.env.RECORDER_URL ?? `http://host.docker.internal:${process.env.RECORDER_PORT ?? 3180}/recorder.html`,
+    ffmpeg: process.env.FFMPEG ?? (mac ? '/opt/homebrew/bin/ffmpeg' : 'ffmpeg'),
+    videoEncoder: process.env.VIDEO_ENCODER || undefined,
+    // Linux 上录制容器直接用宿主机的网络
+    recorderUrl: process.env.RECORDER_URL ?? `http://${mac ? 'host.docker.internal' : '127.0.0.1'}:${process.env.RECORDER_PORT ?? 3180}/recorder.html`,
     backupDir: process.env.BACKUP_DIR || undefined,
     recordingDays: Number(process.env.RECORDING_DAYS ?? 30),
     internalKey: process.env.INTERNAL_KEY || undefined,

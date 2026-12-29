@@ -21,8 +21,12 @@ export class Captions {
   #polledAt = 0;
   #active = new Set<string>();
   readonly #stoppedAt = new Map<string, number>();
+  readonly available: boolean;
 
-  constructor(db: Db) { this.#db = db; }
+  constructor(db: Db, available: boolean) {
+    this.#db = db;
+    this.available = available;
+  }
 
   get alive(): boolean { return Date.now() - this.#polledAt < ALIVE; }
 

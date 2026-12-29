@@ -9,7 +9,7 @@ import { remote, remoteAsync } from './remote.ts';
 const { IZOOM_LOAD, IZOOM_PEOPLE } = process.env;
 
 const SERVICES: [string, RegExp][] = [
-  ['音视频', /livekit-server/], ['后端', /src\/main\.ts/], ['网站', /caddy run/], ['直播转码', /h264_videotoolbox/],
+  ['音视频', /livekit-server/], ['后端', /src\/main\.ts/], ['网站', /caddy run/], ['直播转码', /-var_stream_map/],
 ];
 type Usage = Map<string, { seconds: number; mb: number }>;
 /** 测试环境各服务累计用掉的 CPU 秒数和当前内存 */
@@ -35,7 +35,7 @@ test('大量观众：都能稳定拉到切片，超出带宽的在排队', async
   const [before, began] = [await usage(), Date.now()];
   await host.waitForTimeout(20_000);
   const used = cores(before, await usage(), Date.now() - began);
-  const egress = remote(`DOCKER_HOST=unix://$HOME/.docker/run/docker.sock docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' izoom-test-egress-1`).trim();
+  const egress = remote(`if [ "$(uname)" = Darwin ]; then DOCKER_HOST=unix://$HOME/.docker/run/docker.sock docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' izoom-test-egress-1; else podman stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' izoom-test-egress; fi`).trim();
   const result = JSON.parse(await load);
   console.log(JSON.stringify({ 观众: Number(IZOOM_LOAD), ...result, 占用: used, 画面合成: egress }));
   expect(result.errors).toEqual({});

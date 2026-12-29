@@ -5,17 +5,19 @@ set -euo pipefail
 FROM=$(cd "$(dirname "${1:?用法：$0 <备份文件>}")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")/../.."
 umask 077
-count() { sqlite3 -readonly "$1" "SELECT '账号 ' || (SELECT COUNT(*) FROM users) || '，会议 ' || (SELECT COUNT(*) FROM meetings) || '，文字稿 ' || (SELECT COUNT(*) FROM transcript) || ' 句，录像 ' || (SELECT COUNT(*) FROM recordings)" 2>/dev/null || echo 读不出来; }
+. deploy/scripts/env.sh
+db() { node --no-warnings deploy/scripts/db.mjs "$@"; }
+count() { db counts "$1" 2>/dev/null || echo 读不出来; }
 
 NEW=data/restoring.db
 trap 'rm -f "$NEW" "$NEW-wal" "$NEW-shm"' EXIT
 case $FROM in *.gz) gunzip -c "$FROM" > "$NEW" ;; *) cp "$FROM" "$NEW"; [ ! -e "$FROM-wal" ] || cp "$FROM-wal" "$NEW-wal" ;; esac
-[ "$(sqlite3 "$NEW" 'PRAGMA integrity_check')" = ok ] || { echo "这份备份已损坏，没有改动任何东西"; exit 1; }
+db check "$NEW" 2>/dev/null || { echo "这份备份已损坏，没有改动任何东西"; exit 1; }
 # 把还没合并的写入并进主文件，下面只搬这一个文件
-sqlite3 "$NEW" 'PRAGMA journal_mode = DELETE' >/dev/null
+db compact "$NEW"
 echo "现在的：$(count data/izoom.db)"
 echo "备份里：$(count "$NEW")"
-LIVE=$(sqlite3 -readonly data/izoom.db "SELECT title FROM meetings WHERE status = 'live'" 2>/dev/null || true)
+LIVE=$(db live data/izoom.db 2>/dev/null || true)
 [ -z "$LIVE" ] || [ -n "${FORCE:-}" ] || { echo "有会议正在进行，没有恢复：$LIVE"; exit 1; }
 if [ -z "${YES:-}" ]; then read -r -p "用备份换掉现在的数据库？服务会中断约半分钟。输入 yes 继续：" ok; [ "$ok" = yes ] || { echo 已取消; exit 1; }; fi
 

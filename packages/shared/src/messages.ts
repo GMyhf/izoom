@@ -104,6 +104,8 @@ export interface Poll {
 export type ProgramStatus = 'off' | 'starting' | 'on';
 
 export interface CaptionsState {
+  /** 这台服务器有没有字幕功能 */
+  available: boolean;
   status: ProgramStatus;
   lang: CaptionLang;
   /** 仅主持人和联席主持人收到 */

@@ -88,7 +88,7 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, maxParticipa
   app.register(websocket, { options: { maxPayload: 512 * 1024 } });
   app.removeContentTypeParser('text/plain');
   const onError = (error: unknown) => app.log.error(error);
-  const captions = new Captions(db);
+  const captions = new Captions(db, internalKey !== undefined);
   const minutes = new Minutes(db, llm, onError);
   const hub: Hub = new Hub(db, media, captions, () => program, (row) => endMeeting(row), uplinkMbps, maxParticipants, onError);
   const program = new Program({

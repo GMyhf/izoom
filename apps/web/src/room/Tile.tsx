@@ -1,5 +1,5 @@
 import { isTrackReference, useIsSpeaking, useParticipantInfo, VideoTrack, type TrackReferenceOrPlaceholder } from '@livekit/components-react';
-import { ConnectionQuality, ParticipantEvent, Track, type Participant } from 'livekit-client';
+import { ConnectionQuality, ParticipantEvent, RemoteTrackPublication, Track, VideoQuality, type Participant } from 'livekit-client';
 import { memo, useEffect, useRef, useState } from 'react';
 import { useMeeting } from './context.ts';
 import { InkLayer } from './InkLayer.tsx';
@@ -29,19 +29,32 @@ function useParticipantState(participant: Participant) {
   return { micOn: participant.isMicrophoneEnabled, weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost };
 }
 
-interface Props { trackRef: TrackReferenceOrPlaceholder; focused: boolean; pinned: boolean; onPin: () => void }
+/** crowded：同一页格子很多，摄像头只收最低一档 */
+interface Props { trackRef: TrackReferenceOrPlaceholder; focused: boolean; crowded: boolean; pinned: boolean; onPin: () => void }
 
-export const Tile = memo(function Tile({ trackRef, focused, pinned, onPin }: Props) {
+export const Tile = memo(function Tile({ trackRef, focused, crowded, pinned, onPin }: Props) {
   const { participant, source } = trackRef;
   const { name = '' } = useParticipantInfo({ participant });
   const speaking = useIsSpeaking(participant);
   const { micOn, weak } = useParticipantState(participant);
   const screen = source === Track.Source.ScreenShare;
-  const { hands, reactions } = useMeeting();
+  const { hands, reactions, saving } = useMeeting();
   const reaction = screen ? undefined : reactions.get(participant.identity);
   const element = useRef<HTMLDivElement>(null);
   const showVideo = isTrackReference(trackRef) && !trackRef.publication.isMuted;
   const mirror = !screen && participant.isLocal;
+  const publication = trackRef.publication;
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    const update = () => setFullscreen(!!element.current && document.fullscreenElement === element.current);
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, []);
+  const quality = crowded && !fullscreen ? VideoQuality.LOW : saving ? VideoQuality.MEDIUM : VideoQuality.HIGH;
+  // 这是上限，实际收哪一档还看格子大小；共享的屏幕保持清晰
+  useEffect(() => {
+    if (!screen && publication instanceof RemoteTrackPublication) publication.setVideoQuality(quality);
+  }, [publication, screen, quality]);
   const label = screen ? `${name}的屏幕` : participant.isLocal ? `${name}（我）` : name;
 
   return (

@@ -46,16 +46,16 @@ test('大量观众：都能稳定拉到切片，超出带宽的在排队', async
 /** 主持人这个真实的浏览器收到了多少 */
 const received = (page: Page) => page.evaluate(async () => {
   let bytes = 0;
-  const frames: Record<string, number> = {};
+  const streams: Record<string, { frames: number; bytes: number; height: number }> = {};
   for (const peer of (window as unknown as { peers: RTCPeerConnection[] }).peers) {
     if (peer.connectionState !== 'connected') continue;
     (await peer.getStats()).forEach((s) => {
       if (s.type !== 'inbound-rtp') return;
       bytes += s.bytesReceived;
-      if (s.kind === 'video') frames[s.trackIdentifier] = s.framesDecoded ?? 0;
+      if (s.kind === 'video') streams[s.trackIdentifier] = { frames: s.framesDecoded ?? 0, bytes: s.bytesReceived, height: s.frameHeight ?? 0 };
     });
   }
-  return { bytes, frames };
+  return { bytes, streams };
 });
 
 test('多人互动：满员时画面流畅，聊天及时', async ({ browser }) => {
@@ -82,11 +82,14 @@ test('多人互动：满员时画面流畅，聊天及时', async ({ browser }) 
   await expectPlaying(host, '[data-testid=tile][data-name="压测0"]');
   await host.screenshot({ path: 'test-results/load-people.png' });
   const result = JSON.parse(await load);
-  const fps = Object.entries(last.frames).map(([id, n]) => (n - (first.frames[id] ?? 0)) / (ms / 1000)).sort((a, b) => a - b);
+  // 不在当前页的画面还挂着，但不应再有数据
+  const live = Object.entries(last.streams).filter(([id, s]) => s.bytes > (first.streams[id]?.bytes ?? 0));
+  const fps = live.map(([id, s]) => (s.frames - (first.streams[id]?.frames ?? 0)) / (ms / 1000)).sort((a, b) => a - b);
   console.log(JSON.stringify({
     总人数: total, ...result, 占用: cores(before, after, ms),
     主持人浏览器: { 下行Mbps: +((last.bytes - first.bytes) * 8 / 1e3 / ms).toFixed(2), 画面路数: fps.length, 最低帧率: +fps[0]!.toFixed(1), 中位帧率: +fps[Math.floor(fps.length / 2)]!.toFixed(1) },
   }));
+  expect(fps.length, '只收当前这一页的画面').toBe(Math.min(15, total - 1));
   expect(result.errors).toEqual({});
   expect(result.joined).toBe(Number(IZOOM_PEOPLE));
   expect(result.sentFpsMin, '压测端自己没发够，换空闲的时候再测').toBeGreaterThan(14);

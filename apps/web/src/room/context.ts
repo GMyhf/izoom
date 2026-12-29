@@ -8,6 +8,8 @@ export interface MeetingContextValue {
   state: MeetingState | null;
   hands: Set<string>;
   reactions: Map<string, { emoji: string; key: number }>;
+  /** 省电模式开着，别人的摄像头收低一档 */
+  saving: boolean;
   /** 发指令；失败时弹出提示并返回 false */
   send: (cmd: Command) => Promise<boolean>;
 }

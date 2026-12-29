@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CLOSE, type Command, type JoinResponse } from '@izoom/shared';
 import { Client, guest, joinAs, settle, start, until } from './client.ts';
-import { db, joinOk, media, post, sweep, webhook } from './helpers.ts';
+import { db, joinOk, login, media, newMeeting, post, sweep, webhook } from './helpers.ts';
 
 test('连接：凭据无效会被断开，第二个连接顶掉第一个', async () => {
   assert.equal((await Client.open('forged')).closed, CLOSE.badTicket);
@@ -246,4 +246,52 @@ test('服务重启后访客先回来：会议设置和任命不丢；一直没�
   assert.equal(status(), 'live');
   await sweep(520_000);
   assert.equal(status(), 'idle');
+});
+
+/** 主持人和 count 位参会者都在会里 */
+async function crowd(count: number, input: object = {}) {
+  const started = await start(input);
+  const people = await Promise.all(Array.from({ length: count }, (_, i) => guest(started.meeting, `p${i}`)));
+  return { ...started, people };
+}
+const FULL = '会议已满（最多 30 人），请等有人离开后再试';
+
+test('人数上限：第 31 人被拒绝并说明原因，会里的人能重连，有人离开就能进', async () => {
+  const { cookie, meeting, info, people } = await crowd(29);
+  const refused = await joinAs(meeting, '迟到');
+  assert.deepEqual([refused.statusCode, refused.json().code, refused.json().message], [503, 'full', FULL]);
+  assert.equal((await joinAs(meeting, 'p0', people[0]!.info.ticket)).statusCode, 200, '断线重连不受影响');
+  await joinOk(meeting, { name: '王老师', ticket: info.ticket }, cookie);
+  people[1]!.client.close();
+  await settle();
+  assert.equal((await joinAs(meeting, '迟到')).statusCode, 200);
+  // 刚拿到令牌、还没连上的人已经占了座位
+  assert.equal((await joinAs(meeting, '更迟')).statusCode, 503);
+  assert.equal((await joinAs(meeting, 'p1', people[1]!.info.ticket)).statusCode, 503, '离开后座位给了别人');
+});
+
+test('人数上限：主持人没到时给主持人留一个位子', async () => {
+  const cookie = await login();
+  const meeting = await newMeeting(cookie, { title: '周会', joinBeforeHost: true });
+  await Promise.all(Array.from({ length: 29 }, (_, i) => guest(meeting, `p${i}`)));
+  assert.equal((await joinAs(meeting, '迟到')).statusCode, 503);
+  await Client.open((await joinOk(meeting, { name: '王老师' }, cookie)).ticket);
+  assert.equal((await joinAs(meeting, '迟到')).statusCode, 503);
+});
+
+test('人数上限：满员时仍可在等候室等，放行时坐满为止并告诉主持人', async () => {
+  const { meeting, host, people } = await crowd(28);
+  await host.ok({ type: 'settings', change: { waitingRoom: true } });
+  const waiting: Client[] = [];
+  for (const name of ['甲', '乙']) waiting.push(await Client.open((await joinAs(meeting, name)).json().ticket));
+  await settle();
+  assert.match((await host.send({ type: 'admit-all' }))!, /会议已满（最多 30 人），其余的人还在等候室/);
+  assert.equal(waiting[0]!.state.self.role, 'participant');
+  assert.deepEqual(host.state.waiting.map((w) => w.name), ['乙']);
+  const rest = { type: 'admit', identity: host.state.waiting[0]!.identity } as const;
+  assert.match((await host.send(rest))!, /有人离开后才能准许/);
+  people[0]!.client.close();
+  await settle();
+  await host.ok(rest);
+  assert.equal(waiting[1]!.state.self.role, 'participant');
 });

@@ -135,7 +135,7 @@ function Watching({ number, title, meetingId, link, onLeave }: {
     return () => clearTimeout(timer);
   }, [toast]);
   useEffect(() => link.subscribe(() => { if (link.closeCode !== undefined) onLeave(link.closeCode); }), [link]);
-  const context = useMemo(() => ({ link, state, hands: new Set<string>(), reactions: new Map(), send }), [link, state, send]);
+  const context = useMemo(() => ({ link, state, hands: new Set<string>(), reactions: new Map(), saving: false, send }), [link, state, send]);
 
   const invited = state && state.self.role !== 'viewer';
   const handUp = !!state?.people[0]?.handAt;

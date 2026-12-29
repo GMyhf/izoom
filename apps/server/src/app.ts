@@ -62,6 +62,8 @@ export interface AppOptions {
   encoder: Encoder;
   dataDir: string;
   uplinkMbps: number;
+  /** 单场互动人数上限，含主持人 */
+  maxParticipants: number;
   recordingDays: number;
   llm: Llm;
   /** 字幕进程的密钥；没有则不提供字幕 */
@@ -79,7 +81,7 @@ export interface App {
   sweep: (now?: number) => Promise<void>;
 }
 
-export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDays, llm, internalKey, freeBytes, logger = false }: AppOptions): App {
+export function buildApp({ db, media, encoder, dataDir, uplinkMbps, maxParticipants, recordingDays, llm, internalKey, freeBytes, logger = false }: AppOptions): App {
   // 只信任本机反向代理带来的客户端地址，防止伪造来源绕过次数限制
   const app = Fastify({ logger, trustProxy: '127.0.0.1', bodyLimit: 64 * 1024, ajv: { customOptions: { coerceTypes: false } } });
   app.register(cookie);
@@ -88,7 +90,7 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
   const onError = (error: unknown) => app.log.error(error);
   const captions = new Captions(db);
   const minutes = new Minutes(db, llm, onError);
-  const hub: Hub = new Hub(db, media, captions, () => program, (row) => endMeeting(row), uplinkMbps, onError);
+  const hub: Hub = new Hub(db, media, captions, () => program, (row) => endMeeting(row), uplinkMbps, maxParticipants, onError);
   const program = new Program({
     db, media, encoder, dataDir, retentionDays: recordingDays, onError, freeBytes,
     changed: (id) => hub.changed(id), notice: (id, text) => hub.notice(id, text),
@@ -310,12 +312,18 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
       if (!live) return { status: 'waiting-host', title: meeting.title };
     }
 
-    const returning = !!request.body.ticket && participantByTicket(db, request.body.ticket, meeting.id)?.status === 'admitted';
-    if (!isHost && !returning && !hub.gate.participantFits()) throw new HttpError(503, 'full', '服务器带宽已满，暂时不能加入，请稍后再试');
+    const known = request.body.ticket ? participantByTicket(db, request.body.ticket, meeting.id) : undefined;
+    const returning = known?.status === 'admitted';
+    // 新来的人要进等候室时还不占座位，放行时再看
+    if (!isHost && (returning || !meeting.waiting_room) && !hub.hasSeat(meeting.id, known?.identity)) {
+      throw new HttpError(503, 'full', hub.fullText('请等有人离开后再试'));
+    }
+    if (!isHost && !returning && !hub.gate.participantFits(meeting.id)) throw new HttpError(503, 'full', '服务器带宽已满，暂时不能加入，请稍后再试');
     const { person, ticket } = registerParticipant(db, meeting, {
       name: request.body.name, isHost, userId: user?.id ?? null, ticket: request.body.ticket, clientHash: clientHash(request, reply),
     });
     if (person.status === 'waiting') return { status: 'waiting-room', title: meeting.title, ticket };
+    hub.holdSeat(person.identity);
 
     // 在分组里刷新页面的人，直接回到所在的组
     const room = roomName(meeting.id, person.room);

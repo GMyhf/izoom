@@ -1,7 +1,7 @@
 import { createBlurGuard } from './blur-guard.ts';
 import type { SaverSetting } from './load-guard.ts';
 import {
-  AudioPresets, LocalVideoTrack, Room, ScreenSharePresets, VideoPresets,
+  AudioPresets, LocalVideoTrack, RemoteVideoTrack, Room, RoomEvent, ScreenSharePresets, VideoPresets,
   type RoomOptions, type ScreenShareCaptureOptions, type TrackPublishOptions,
 } from 'livekit-client';
 
@@ -63,7 +63,13 @@ export function createRoom(prefs: Prefs, saving: boolean): Room {
       screenShareSimulcastLayers: [ScreenSharePresets.h360fps3],
     },
   };
-  return new Room(options);
+  const room = new Room(options);
+  // 从没显示过的画面（比如在画廊的下一页），LiveKit 会当成看得见，一直收着。
+  // 等一会儿让格子先挂上画面，再让它按实际情况重新判断一次
+  room.on(RoomEvent.TrackSubscribed, (track) => {
+    if (track instanceof RemoteVideoTrack) setTimeout(() => track.setStreamState(track.streamState), 1000);
+  });
+  return room;
 }
 
 export const screenShareOptions: ScreenShareCaptureOptions = {

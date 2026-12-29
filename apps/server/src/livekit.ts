@@ -59,8 +59,9 @@ export function createMedia(config: Config): Media {
   };
   return {
     async ensureRoom(room) {
-      // 对已存在的房间是幂等的
-      await rooms.createRoom({ name: room, emptyTimeout: 300, departureTimeout: 60, maxParticipants: config.maxParticipants });
+      // 对已存在的房间是幂等的。人数由后端判断，能说清原因；这里只兜底，
+      // 多留几个位子，因为刚掉线的人会在 LiveKit 里多占一会儿
+      await rooms.createRoom({ name: room, emptyTimeout: 300, departureTimeout: 60, maxParticipants: config.maxParticipants + 10 });
     },
     async closeRoom(room) {
       if ((await rooms.listRooms([room])).length > 0) await rooms.deleteRoom(room);

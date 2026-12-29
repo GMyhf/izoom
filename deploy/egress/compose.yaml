@@ -1,0 +1,12 @@
+# 项目名由 services.sh 用 -p 指定
+services:
+  egress:
+    image: livekit/egress:v1.12.0
+    restart: unless-stopped
+    environment:
+      EGRESS_CONFIG_FILE: /etc/izoom/egress.yaml
+    cap_add: [SYS_ADMIN]
+    shm_size: 1gb
+    volumes:
+      - ../../data/etc/egress.yaml:/etc/izoom/egress.yaml:ro
+      - ../../data/program:/out

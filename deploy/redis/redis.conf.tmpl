@@ -1,0 +1,6 @@
+# izoom 专用实例，只供 LiveKit 与录制组件通信，不落盘
+bind 127.0.0.1
+port ${REDIS_PORT}
+requirepass ${REDIS_PASSWORD}
+save ""
+appendonly no

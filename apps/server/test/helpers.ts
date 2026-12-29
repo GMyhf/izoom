@@ -12,6 +12,8 @@ import { createUser } from '../src/auth.ts';
 import { openDb, type Db } from '../src/db.ts';
 import type { Encoder } from '../src/encoder.ts';
 import { createMedia, type Media } from '../src/livekit.ts';
+import type { Llm } from '../src/llm.ts';
+import type { Minutes } from '../src/minutes.ts';
 import type { Program } from '../src/program.ts';
 
 export const KEY = 'testkey';
@@ -26,6 +28,7 @@ class FakeMedia implements Media {
   closeRoom = async (room: string) => { this.rooms.delete(room); };
   isActive = async (room: string) => this.rooms.has(room);
   calls: unknown[][] = [];
+  listenerToken: Media['listenerToken'] = (room) => this.#real.listenerToken(room);
   setRights: Media['setRights'] = async (_room, identity, rights) => { this.calls.push(['rights', identity, rights]); };
   mute: Media['mute'] = async (_room, source, target) => { this.calls.push(['mute', source, 'identity' in target ? target.identity : [...target.except]]); };
   remove: Media['remove'] = async (_room, identity) => { this.calls.push(['remove', identity]); };
@@ -62,6 +65,18 @@ class FakeEncoder implements Encoder {
   };
 }
 
+/** 按问题类型返回预设内容，并记下收到的提问 */
+class FakeLlm implements Llm {
+  asked: { system: string; user: string }[] = [];
+  answers: ((system: string, user: string) => unknown) = () => ({});
+  ask: Llm['ask'] = async (system, user) => {
+    this.asked.push({ system, user });
+    return this.answers(system, user) as never;
+  };
+}
+export const INTERNAL_KEY = 'internal-key';
+export let llm: FakeLlm;
+export let minutes: Minutes;
 export const disk = { free: Infinity };
 export let program: Program;
 export let sweep: App['sweep'];
@@ -78,7 +93,8 @@ beforeEach(async () => {
   encoder = new FakeEncoder();
   dataDir = await mkdtemp(path.join(tmpdir(), 'izoom-test-'));
   for (const dir of ['program', 'live', 'recordings']) await mkdir(path.join(dataDir, dir));
-  ({ app, program, sweep } = buildApp({ db, media, encoder, dataDir, uplinkMbps: 80, recordingDays: 30, freeBytes: async () => disk.free }));
+  llm = new FakeLlm();
+  ({ app, program, minutes, sweep } = buildApp({ db, media, encoder, dataDir, uplinkMbps: 80, recordingDays: 30, llm, internalKey: INTERNAL_KEY, freeBytes: async () => disk.free }));
   // WebSocket 测试走真实端口
   await app.listen({ host: '127.0.0.1', port: 0 });
   await createUser(db, 'teacher', '王老师', PASSWORD);

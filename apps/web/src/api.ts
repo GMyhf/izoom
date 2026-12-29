@@ -1,5 +1,5 @@
 import type {
-  ApiError, BoardElement, BoardInfo, JoinRequest, JoinResponse, Meeting, MeetingInput, Recording, RoomToken, SharedRecording, User, WatchResponse,
+  ApiError, BoardElement, BoardInfo, JoinRequest, JoinResponse, Meeting, MeetingInput, MeetingRecord, Recording, RecordInfo, RoomToken, SharedRecording, User, WatchResponse,
 } from '@izoom/shared';
 
 export class RequestError extends Error {
@@ -46,6 +46,13 @@ export const api = {
   boards: () => request<BoardInfo[]>('GET', '/api/boards'),
   board: (id: string) => request<{ title: string; elements: BoardElement[] }>('GET', `/api/boards/${id}`),
   deleteBoard: (id: string) => request('DELETE', `/api/boards/${id}`),
+  records: () => request<RecordInfo[]>('GET', '/api/records'),
+  record: (id: string) => request<MeetingRecord>('GET', `/api/records/${id}`),
+  deleteRecord: (id: string) => request('DELETE', `/api/records/${id}`),
+  makeMinutes: (id: string) => request('POST', `/api/records/${id}/minutes`, {}),
+  saveMinutes: (id: string, markdown: string) => request('PUT', `/api/records/${id}/minutes`, { markdown }),
+  editLine: (id: string, line: number, text: string) => request('PATCH', `/api/records/${id}/lines/${line}`, { text }),
+  deleteLine: (id: string, line: number) => request('DELETE', `/api/records/${id}/lines/${line}`),
   recordings: () => request<Recording[]>('GET', '/api/recordings'),
   updateRecording: (id: string, change: { keep?: boolean; shared?: boolean }) => request<Recording>('PATCH', `/api/recordings/${id}`, change),
   deleteRecording: (id: string) => request('DELETE', `/api/recordings/${id}`),

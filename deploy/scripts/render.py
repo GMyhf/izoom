@@ -16,6 +16,8 @@ for line in (root / ".env").read_text().splitlines():
         env[key.strip()] = value.strip()
 
 env["ROOT"] = str(root)
+names = [env["SITE_HOST"], *filter(None, [env.get("SITE_DOMAIN")]), ""]
+env["SITE_ADDRESSES"] = ", ".join(f"https://{name}:{env['SITE_PORT']}" for name in names)
 out = root / "data" / "etc"
 out.mkdir(parents=True, exist_ok=True)
 os.chmod(out, 0o700)

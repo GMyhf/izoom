@@ -7,18 +7,22 @@ import {
   parseMeetingNumber, type BoardElement, type JoinRequest, type JoinResponse, type MeetingInput, type RoomToken, type User, type WatchResponse,
 } from '@izoom/shared';
 import { createSession, deleteSession, SESSION_MS, newSecret, sessionUser, setPassword, sha256, verifyLogin } from './auth.ts';
+import { Captions } from './captions.ts';
 import type { Db } from './db.ts';
 import type { Encoder } from './encoder.ts';
 import { HttpError } from './errors.ts';
 import { TrackSource } from 'livekit-server-sdk';
 import { Hub } from './hub.ts';
 import type { Media } from './livekit.ts';
+import type { Llm } from './llm.ts';
 import {
   allRooms, createMeeting, listMeetings, meetingById, meetingByNumber, ownMeeting, participantById, participantByTicket, passcodeMatches,
   parseRoomName, registerParticipant, registerViewer, rightsOf, roomName, setStatus, type MeetingRow,
 } from './meetings.ts';
+import { Minutes } from './minutes.ts';
 import { Program } from './program.ts';
 import { recordingRoutes } from './recordings.ts';
+import { recordRoutes } from './records.ts';
 import { FailureLimiter } from './rate-limit.ts';
 
 const COOKIE = 'izoom_session';
@@ -58,6 +62,9 @@ export interface AppOptions {
   dataDir: string;
   uplinkMbps: number;
   recordingDays: number;
+  llm: Llm;
+  /** 字幕进程的密钥；没有则不提供字幕 */
+  internalKey: string | undefined;
   /** 测试用：替换磁盘剩余空间的查询 */
   freeBytes?: () => Promise<number>;
   logger?: boolean;
@@ -66,18 +73,21 @@ export interface AppOptions {
 export interface App {
   app: FastifyInstance;
   program: Program;
+  minutes: Minutes;
   /** 找出其实已经散场的会议；定时执行 */
   sweep: (now?: number) => Promise<void>;
 }
 
-export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDays, freeBytes, logger = false }: AppOptions): App {
+export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDays, llm, internalKey, freeBytes, logger = false }: AppOptions): App {
   // 只信任本机反向代理带来的客户端地址，防止伪造来源绕过次数限制
   const app = Fastify({ logger, trustProxy: '127.0.0.1', bodyLimit: 64 * 1024, ajv: { customOptions: { coerceTypes: false } } });
   app.register(cookie);
   app.register(websocket, { options: { maxPayload: 512 * 1024 } });
   app.removeContentTypeParser('text/plain');
   const onError = (error: unknown) => app.log.error(error);
-  const hub: Hub = new Hub(db, media, () => program, uplinkMbps, onError);
+  const captions = new Captions(db);
+  const minutes = new Minutes(db, llm, onError);
+  const hub: Hub = new Hub(db, media, captions, () => program, uplinkMbps, onError);
   const program = new Program({
     db, media, encoder, dataDir, retentionDays: recordingDays, onError, freeBytes,
     changed: (id) => hub.changed(id), notice: (id, text) => hub.notice(id, text),
@@ -85,6 +95,7 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
   app.addHook('preClose', async () => {
     hub.close();
     program.close();
+    minutes.close();
   });
 
   const loginByIp = new FailureLimiter(20, 15 * MINUTE);
@@ -200,8 +211,10 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
     const row = ownMeeting(db, request.params.id, requireUser(request).id);
     // 先落库再关房间：期间的新入会请求会看到“已结束”
     setStatus(db, row.id, 'ended');
+    captions.stopped(row.id);
     hub.endMeeting(row.id);
     program.poke(row.id);
+    minutes.meetingOver(row.id);
     await Promise.all(allRooms(row).map((name) => media.closeRoom(name)));
     return { ok: true };
   });
@@ -221,6 +234,8 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
   });
 
   recordingRoutes(app, { db, program, requireUser });
+  recordRoutes(app, { db, minutes, requireUser });
+  captions.routes(app, { media, hub, key: internalKey, late: (id) => minutes.meetingOver(id) });
 
   // —— 会议内实时消息 ——
   app.register(async (scope) => {
@@ -235,10 +250,12 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
   const EMPTY_LIMIT = 2 * MINUTE;
   const emptySince = new Map<string, number>();
   const adjourn = (id: string) => {
+    captions.stopped(id);
     setStatus(db, id, 'idle');
     hub.boards.release(id);
     hub.changed(id);
     program.poke(id);
+    minutes.meetingOver(id);
   };
   /** 正常散会由 LiveKit 的事件触发；事件可能丢失，这里兜底 */
   const sweep = async (now = Date.now()) => {
@@ -415,6 +432,6 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
     });
   });
 
-  return { app, program, sweep };
+  return { app, program, minutes, sweep };
 }
 

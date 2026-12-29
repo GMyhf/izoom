@@ -4,6 +4,7 @@ import { guestJoin, hostMeeting } from './helpers.ts';
 import { remote } from './remote.ts';
 
 // 从校外的机器上验证音视频能否经公网地址直连；网页和信令仍走 SITE_HOST。
+// IZOOM_PUBLIC=blind：连公网地址也不上报，模拟客户端用不了 STUN 的情况，检验学校是否放行主动进来的 UDP
 // 端口转发指向正式环境，所以要对它跑：IZOOM_PUBLIC=1 IZOOM_DIR=izoom npm run e2e -- public-path
 test.skip(!process.env.IZOOM_PUBLIC, '需要显式开启');
 
@@ -16,7 +17,7 @@ test.use({ launchOptions: { args: [
 test('音视频只经公网 UDP 地址也能通', async ({ browser }) => {
   test.setTimeout(90_000);
   const publicIp = remote(`sed -n 's/^PUBLIC_IP=//p' .env`).trim();
-  const filter = (ip: string) => {
+  const filter = ([ip, blind]: [string, boolean]) => {
     const keep = (line: string) => line.includes(` ${ip} `) && / udp /i.test(line);
     const peers: RTCPeerConnection[] = ((window as any).peers = []);
     const Native = RTCPeerConnection;
@@ -31,20 +32,20 @@ test('音视频只经公网 UDP 地址也能通', async ({ browser }) => {
       }
       // 不把 Tailscale 和内网地址告诉服务器，否则它会主动连过来，测的就不是公网路径了
       set onicecandidate(handler: ((event: RTCPeerConnectionIceEvent) => void) | null) {
-        super.onicecandidate = handler && ((event) => { if (!event.candidate || event.candidate.type === 'srflx') handler(event); });
+        super.onicecandidate = handler && ((event) => { if (!event.candidate || (!blind && event.candidate.type === 'srflx')) handler(event); });
       }
       async createOffer(options?: any): Promise<any> { return strip(await super.createOffer(options)); }
       async createAnswer(options?: any): Promise<any> { return strip(await super.createAnswer(options)); }
     } as typeof RTCPeerConnection;
     function strip(d: RTCSessionDescriptionInit) {
-      return { type: d.type, sdp: d.sdp?.split('\r\n').filter((l) => !l.startsWith('a=candidate') || / typ srflx/.test(l)).join('\r\n') };
+      return { type: d.type, sdp: d.sdp?.split('\r\n').filter((l) => !l.startsWith('a=candidate') || (!blind && / typ srflx/.test(l))).join('\r\n') };
     }
   };
   // helpers 自己建上下文，所以在每个新页面加载前注入
   const original = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const context = await original(options);
-    await context.addInitScript(filter, publicIp);
+    await context.addInitScript(filter, [publicIp, process.env.IZOOM_PUBLIC === 'blind'] as [string, boolean]);
     return context;
   };
   const { host, link } = await hostMeeting(browser);

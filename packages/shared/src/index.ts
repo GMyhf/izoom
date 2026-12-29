@@ -90,6 +90,20 @@ export interface RoomToken { room: number; token: string; rights: PublishRights 
 
 export interface BoardInfo { meetingId: string; title: string; updatedAt: number }
 
+export type MinutesStatus = 'none' | 'queued' | 'running' | 'ready' | 'failed';
+
+/** 会议记录：文字稿和纪要 */
+export interface RecordInfo { meetingId: string; title: string; startedAt: number; lines: number; minutes: MinutesStatus }
+
+export interface TranscriptLine { id: number; name: string; text: string; startedAt: number }
+
+export interface MeetingRecord {
+  title: string;
+  startedAt: number;
+  lines: TranscriptLine[];
+  minutes: { status: MinutesStatus; markdown: string; edited: boolean; error: string | null };
+}
+
 export interface ApiError {
   code: string;
   message: string;

@@ -9,6 +9,7 @@
 - 互动：群聊与私聊、举手、表情、投票
 - 录制：720p MP4，回放、下载、分享链接，默认保留 30 天
 - 协作：多人白板（会后可查看、导出图片）、共享画面批注、分组讨论
+- 字幕与纪要：实时字幕（分清说话人），会后自动写出纪要，文字稿和纪要都能改、能导出；全部在本机处理
 - 直播：观众用单独的链接和密码观看（540p/360p），可聊天、提问、申请发言上台
 
 权限规则在 `packages/shared/src/permissions.ts`，由后端判定；发言和共享由 LiveKit 强制执行。
@@ -17,6 +18,7 @@
 
 - `apps/web`：React 前端
 - `apps/server`：Fastify + SQLite 后端，Node 直接运行 TypeScript，无需编译
+- `workers/captions`：字幕进程（Python），本机 Whisper 识别
 - `packages/shared`：前后端共用的类型与校验
 - `deploy`：各服务的配置模板和脚本
 - `tests/e2e`：多浏览器端到端测试
@@ -32,6 +34,7 @@ IZOOM_DIR=izoom-test deploy/scripts/deploy.sh         # 部署测试环境
 deploy/scripts/deploy.sh                              # 部署正式环境；有人在开会时会拒绝，先自动备份数据库
 npm run e2e -- meeting manage program collab                 # 从开发机对测试环境跑浏览器测试
 deploy/scripts/e2e-on-studio.sh meeting manage        # 两地网络不好时，改在 Studio 上跑
+deploy/scripts/e2e-on-studio.sh captions              # 字幕与纪要，要用 macOS 的语音合成，只能在 Studio 上跑
 IZOOM_RESTART=1 deploy/scripts/e2e-on-studio.sh restart   # 开会、录制途中重启服务
 IZOOM_LOAD=250 deploy/scripts/e2e-on-studio.sh load       # 250 名观众的服务端压力（不占外网带宽）
 deploy/scripts/check-inbound.py <公网IP>               # 从校外探测 TCP 端口转发
@@ -62,6 +65,24 @@ deploy/scripts/services.sh status|restart|stop       # 管理服务
 - 批注按共享画面的比例坐标保存，只在内存里，换一次共享就清空。
 - 每个分组是一个单独的 LiveKit 房间（`会议编号:组号`），去哪个房间由后端决定。录制和直播只包含主会场；主会场没人时录制会暂停。
 - `package.json` 的 `overrides` 用来保证只装一份 React，去掉会导致会议页崩溃。
+
+## 字幕与纪要
+
+- `workers/captions` 每秒问一次后端哪些会议要字幕，以隐身身份进房间，逐人识别。先用 Silero VAD 切句：没人说话时不送去识别，否则 Whisper 会编出“请点赞订阅”之类的句子，`text.py` 里还有一道过滤。
+- 模型是 `whisper-large-v3-turbo`（MLX），要求已经在 Studio 的 Hugging Face 缓存里，不联网下载。15 分钟没人说话会释放内存。
+- 专有名词存在主持人账号上，识别和纪要都会参考，对术语的准确度影响很大。
+- 纪要由后端调用本机 Ollama（`MINUTES_MODEL`，默认 `deepseek-r1:14b`），分三步：要点、决议和待办、对照原文复查待办。散会后排队，没有会议在用字幕时才开始。
+- 只记录主会场。声音不写磁盘，只保存文字。
+
+```bash
+cd workers/captions && .venv/bin/python -m unittest            # 切句、过滤、排队（在 Studio 上）
+IZOOM_REAL_MODEL=1 .venv/bin/python -m unittest                # 加上真实模型
+node tests/minutes/try.ts [模型]                                # 用示例会议试写一份纪要，人工看质量
+```
+
+## 背景虚化
+
+逐帧在页面主线程里计算，没有显卡加速的电脑会被占满、整个页面点不动。`apps/web/src/blur-guard.ts` 按每帧耗时判断，带不动就自动关掉；没跑稳页面就没了的，下次打开不再自动开启。
 
 ## 端口
 

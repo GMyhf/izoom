@@ -14,6 +14,8 @@ export interface Media {
   /** 房间里是否还有人；房间不存在返回 false */
   isActive(room: string): Promise<boolean>;
   token(room: string, identity: string, name: string, rights: PublishRights): Promise<string>;
+  /** 字幕进程的令牌：隐身、只能听，也不算有人在场 */
+  listenerToken(room: string): Promise<string>;
   /** 更新在场者的发布权限；收回权限时 LiveKit 会停掉对应的音视频。人不在房间里则忽略 */
   setRights(room: string, identity: string, rights: PublishRights): Promise<void>;
   /** 静音指定来源；identities 不给表示房间里所有人，except 里的人除外 */
@@ -76,6 +78,11 @@ export function createMedia(config: Config): Media {
         canUpdateOwnMetadata: false,
         canPublishSources: sourcesOf(rights),
       });
+      return token.toJwt();
+    },
+    async listenerToken(room) {
+      const token = new AccessToken(config.livekitKey, config.livekitSecret, { identity: 'captioner', ttl: '10m' });
+      token.addGrant({ room, roomJoin: true, canSubscribe: true, canPublish: false, canPublishData: false, hidden: true, agent: true });
       return token.toJwt();
     },
     setRights: (room, identity, rights) => ignoreMissing(rooms.updateParticipant(room, identity, {

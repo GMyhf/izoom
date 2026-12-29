@@ -142,6 +142,33 @@ const MIGRATIONS = [
     updated_at INTEGER NOT NULL
   ) STRICT;
   `,
+  `
+  ALTER TABLE users ADD COLUMN glossary TEXT NOT NULL DEFAULT '';
+  ALTER TABLE meetings ADD COLUMN captions_on INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE meetings ADD COLUMN caption_lang TEXT NOT NULL DEFAULT 'zh';
+  CREATE TABLE transcript (
+    id INTEGER PRIMARY KEY,
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    utterance TEXT NOT NULL UNIQUE,
+    identity TEXT NOT NULL,
+    name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX transcript_meeting ON transcript(meeting_id, started_at);
+  CREATE TABLE minutes (
+    meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'ready', 'failed')),
+    markdown TEXT NOT NULL DEFAULT '',
+    edited INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    -- 主持人手动要求的不必等其他会议散场
+    urgent INTEGER NOT NULL DEFAULT 0,
+    not_before INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  `,
 ];
 
 export type Db = DatabaseSync;

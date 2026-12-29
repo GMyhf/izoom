@@ -48,7 +48,7 @@ export async function createUser(db: Db, username: string, displayName: string, 
   const id = newId();
   const hash = await hashPassword(password);
   try {
-    db.prepare('INSERT INTO users VALUES (?, ?, ?, ?, ?)').run(id, username, name, hash, Date.now());
+    db.prepare('INSERT INTO users (id, username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)').run(id, username, name, hash, Date.now());
   } catch (error) {
     if (String(error).includes('UNIQUE')) throw new HttpError(409, 'user-exists', '用户名已存在');
     throw error;
@@ -73,7 +73,7 @@ export async function setPassword(db: Db, userId: string, password: string): Pro
 export function createSession(db: Db, userId: string): string {
   const token = newSecret();
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-  db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(sha256(token), userId, Date.now() + SESSION_MS);
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(sha256(token), userId, Date.now() + SESSION_MS);
   return token;
 }
 

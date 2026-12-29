@@ -49,7 +49,12 @@ export type Command =
   /** room 为 0 表示主会场；对自己使用时，主持人可去任何组，参会者只能回主会场 */
   | { type: 'breakout-move'; identity: string; room: number }
   | { type: 'breakout-close'; seconds: number }
-  | { type: 'breakout-broadcast'; text: string };
+  | { type: 'breakout-broadcast'; text: string }
+  /** 开关字幕与文字记录，或修改语言和专有名词 */
+  | { type: 'captions'; on: boolean; lang: CaptionLang; glossary: string };
+
+export type CaptionLang = 'zh' | 'en' | 'auto';
+export const GLOSSARY_MAX = 200;
 
 /** Excalidraw 元素；后端只关心这几个字段，其余原样转发 */
 export interface BoardElement { id: string; type: string; version: number; versionNonce: number; isDeleted: boolean; [key: string]: unknown }
@@ -96,6 +101,13 @@ export interface Poll {
 
 export type ProgramStatus = 'off' | 'starting' | 'on';
 
+export interface CaptionsState {
+  status: ProgramStatus;
+  lang: CaptionLang;
+  /** 仅主持人和联席主持人收到 */
+  glossary: string;
+}
+
 export interface ProgramState {
   recording: ProgramStatus;
   live: ProgramStatus;
@@ -133,6 +145,7 @@ export interface MeetingState {
   /** 观看链接用的密码，与入会密码不同 */
   watchPasscode: string | null;
   program: ProgramState;
+  captions: CaptionsState;
   /** 观众只看到自己的和已回答的 */
   questions: Question[];
 }
@@ -160,6 +173,8 @@ export type ServerMessage =
   | { type: 'ink'; share: string; strokes: Stroke[]; full?: true }
   | { type: 'ink-remove'; share: string; ids: string[] }
   | { type: 'ask-unmute'; from: string }
+  /** 同一 id 会更新多次，final 之后不再变；text 为空表示撤掉 */
+  | { type: 'caption'; id: string; identity: string; name: string; text: string; final: boolean }
   | { type: 'notice'; text: string }
   | { type: 'ack'; id: number; error?: string };
 

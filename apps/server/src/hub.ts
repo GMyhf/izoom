@@ -1,10 +1,11 @@
 import type { WebSocket } from 'ws';
 import {
-  BREAKOUT_MAX, canAssignRole, canChat, canDraw, canManage, CHAT_MAX, CLOSE, isManager, POLL_MAX, QUESTION_MAX, REACTIONS,
+  BREAKOUT_MAX, canAssignRole, canChat, canDraw, canManage, CHAT_MAX, CLOSE, GLOSSARY_MAX, isManager, POLL_MAX, QUESTION_MAX, REACTIONS,
   type ChatMessage, type ClientMessage, type Command, type MeetingState, type Person, type Poll, type Question, type ServerMessage,
 } from '@izoom/shared';
 import { Gate } from './bandwidth.ts';
 import { Boards } from './board.ts';
+import type { Captions } from './captions.ts';
 import type { Db } from './db.ts';
 import { HttpError } from './errors.ts';
 import { Ink } from './ink.ts';
@@ -56,6 +57,7 @@ export class Hub {
   readonly #dirty = new Set<string>();
   readonly #pinger: NodeJS.Timeout;
   readonly #program: () => Program;
+  readonly #captions: Captions;
   readonly #lastSeen = new Map<string, number>();
   /** 录制页的连接，不算参会者 */
   readonly #recorders = new Map<string, Set<WebSocket>>();
@@ -65,8 +67,9 @@ export class Hub {
   /** 整台服务器共用一条上行，所以闸门也是全局的 */
   readonly gate: Gate;
 
-  constructor(db: Db, media: Media, program: () => Program, uplinkMbps: number, onError: (error: unknown) => void) {
+  constructor(db: Db, media: Media, captions: Captions, program: () => Program, uplinkMbps: number, onError: (error: unknown) => void) {
     this.#program = program;
+    this.#captions = captions;
     this.gate = new Gate(uplinkMbps, () => this.#load());
     this.#db = db;
     this.boards = new Boards(db);
@@ -233,6 +236,11 @@ export class Hub {
     if (room === 0) for (const socket of this.#recorders.get(meetingId) ?? []) if (socket.readyState === socket.OPEN) socket.send(text);
   }
 
+  /** 字幕只给主会场的参会者；录制页和观众不显示 */
+  caption(meetingId: string, caption: Omit<Extract<ServerMessage, { type: 'caption' }>, 'type'>): void {
+    for (const conn of this.#conns(meetingId)) if (conn.admitted && !conn.viewer && conn.room === 0) this.#send(conn, { type: 'caption', ...caption });
+  }
+
   shareStarted(meetingId: string, room: number, identity: string, share: string): void {
     this.ink.shareStarted(roomName(meetingId, room), identity, share);
     this.#toRoom(meetingId, room, { type: 'ink', full: true, share, strokes: [] });
@@ -295,6 +303,8 @@ export class Hub {
     }));
     const audience = online.filter((p) => p.status === 'admitted' && p.role === 'viewer').map((p) => ({ ...brief(p), handAt: p.hand_at }));
     const program = { ...this.#program().status(meetingId), viewers: audience.length, low: this.gate.low };
+    const captions = { status: this.#captions.status(meeting), lang: meeting.caption_lang, glossary: '' };
+    const { glossary } = this.#db.prepare('SELECT glossary FROM users WHERE id = ?').get(meeting.host_user_id) as { glossary: string };
     const questions = (this.#db.prepare('SELECT * FROM questions WHERE meeting_id = ? ORDER BY id DESC LIMIT 200').all(meetingId) as unknown as QuestionRow[]).reverse();
     const waiting = online.filter((p) => p.status === 'waiting').map(brief);
     const removed = [...rows.values()].filter((p) => p.status === 'removed').map(brief);
@@ -312,7 +322,7 @@ export class Hub {
         now: Date.now(),
         self: { identity: self.identity, role: self.role, ...rightsOf(self, meeting), draw: self.room > 0 || canDraw(self.role, settings), room: self.room },
         boardOpen: !viewer && meeting.board_open === 1, breakout: viewer ? null : breakoutOf(meeting),
-        settings, program,
+        settings, program, captions: manager ? { ...captions, glossary } : captions,
         // 参会名单、投票是会议内部的事，不给观众；观众只需要知道自己是否举着手
         people: viewer ? [{ ...brief(self), role: 'viewer', handAt: self.hand_at, speakAllowed: false, promoted: false, room: 0 }] : people,
         polls: viewer ? [] : polls.map((p) => toPoll(p, votes.filter((v) => v.poll_id === p.id), self.identity, manager)),
@@ -329,7 +339,7 @@ export class Hub {
       const state: MeetingState = {
         now: Date.now(),
         self: { identity: '', role: 'participant', speak: false, share: false, draw: false, room: 0 },
-        settings, program, people: people.filter((p) => p.room === 0), boardOpen: meeting.board_open === 1,
+        settings, program, captions, people: people.filter((p) => p.room === 0), boardOpen: meeting.board_open === 1,
         breakout: null, polls: [], questions: [], audience: [], watchPasscode: null, waiting: [], removed: [],
       };
       for (const socket of recorders) if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'state', state } satisfies ServerMessage));
@@ -649,6 +659,19 @@ export class Hub {
         if (!text || text.length > QUESTION_MAX) throw new HttpError(400, 'bad-text', `消息不能为空，也不能超过 ${QUESTION_MAX} 字`);
         this.#toAdmitted(room, { type: 'notice', text: `${self.name}：${text}` }, (p) => p.role !== 'viewer' && p.identity !== self.identity);
         return;
+      }
+
+      case 'captions': {
+        requireManager();
+        if (!['zh', 'en', 'auto'].includes(cmd.lang)) deny('不支持这种语言');
+        const glossary = str(cmd.glossary).replace(/\s+/g, ' ').trim();
+        if (glossary.length > GLOSSARY_MAX) throw new HttpError(400, 'bad-text', `专有名词不能超过 ${GLOSSARY_MAX} 字`);
+        if (cmd.on && !meeting.captions_on && !this.#captions.alive) throw new HttpError(503, 'unavailable', '字幕服务没有运行，请检查 Studio 上的字幕进程');
+        // 专有名词跟着主持人走，下次开会不用重填
+        db.prepare('UPDATE users SET glossary = ? WHERE id = ?').run(glossary, meeting.host_user_id);
+        db.prepare('UPDATE meetings SET captions_on = ?, caption_lang = ? WHERE id = ?').run(cmd.on === true ? 1 : 0, cmd.lang, room);
+        if (!cmd.on && meeting.captions_on) this.#captions.stopped(room);
+        break;
       }
       default:
         deny('不支持的操作');

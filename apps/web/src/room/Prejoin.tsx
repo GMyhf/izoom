@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { LIMITS } from '@izoom/shared';
 import { errorText } from '../api.ts';
 import { CamIcon, CamOffIcon, MicIcon, MicOffIcon } from '../icons.tsx';
-import { applyBlur, canPickSpeaker, deviceErrorText, type Prefs } from '../media.ts';
+import { applyBlur, BLUR_TOO_SLOW, blurEvents, canPickSpeaker, deviceErrorText, type Prefs } from '../media.ts';
 import { useDevices, useMicLevel } from './devices.ts';
 
 interface Props {
@@ -51,6 +51,7 @@ export function Prejoin({ title, prefs, onPrefs, passcode, onPasscode, busy, err
   const mics = useDevices('audioinput', mic.track);
   const speakers = useDevices('audiooutput', mic.track);
   const [blurError, setBlurError] = useState('');
+  const [blurBusy, setBlurBusy] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
@@ -61,9 +62,24 @@ export function Prejoin({ title, prefs, onPrefs, passcode, onPasscode, busy, err
   }, [cam.track]);
 
   useEffect(() => {
-    setBlurError('');
-    if (cam.track) applyBlur(cam.track, prefs.blur).catch((e) => setBlurError(errorText(e)));
+    if (prefs.blur) setBlurError('');
+    if (!cam.track) return;
+    let stale = false;
+    setBlurBusy(prefs.blur);
+    applyBlur(cam.track, prefs.blur)
+      .catch((e) => {
+        if (stale) return;
+        setBlurError(errorText(e));
+        onPrefs({ blur: false });
+      })
+      .finally(() => { if (!stale) setBlurBusy(false); });
+    return () => { stale = true; };
   }, [cam.track, prefs.blur]);
+  useEffect(() => {
+    const onSlow = () => { setBlurError(BLUR_TOO_SLOW); onPrefs({ blur: false }); };
+    blurEvents.addEventListener('too-slow', onSlow);
+    return () => blurEvents.removeEventListener('too-slow', onSlow);
+  }, [onPrefs]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -96,7 +112,8 @@ export function Prejoin({ title, prefs, onPrefs, passcode, onPasscode, busy, err
         <DeviceSelect label="摄像头" devices={cams} value={prefs.camId} onChange={(camId) => onPrefs({ camId })} />
         {canPickSpeaker() && <DeviceSelect label="扬声器" devices={speakers} value={prefs.speakerId} onChange={(speakerId) => onPrefs({ speakerId })} />}
         <label className="check"><input type="checkbox" checked={prefs.blur} onChange={(e) => onPrefs({ blur: e.target.checked })} />虚化背景</label>
-        {blurError && <p className="error">{blurError}</p>}
+        {blurBusy && <p className="muted" role="status">正在准备背景虚化，第一次要下载约 3 MB…</p>}
+        {blurError && <p className="error" role="alert">{blurError}</p>}
         {error && <p className="error" role="alert">{error}</p>}
         <div className="row">
           <button className="primary" disabled={busy || !prefs.name.trim()}>{busy ? '正在加入…' : '加入会议'}</button>

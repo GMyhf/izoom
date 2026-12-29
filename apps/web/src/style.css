@@ -137,7 +137,8 @@ textarea { font: inherit; color: var(--ink); width: 100%; padding: 8px 12px; bor
 .menu legend { font-size: .8125rem; color: var(--ink-2); padding: 0; }
 .menu pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: .875rem; }
 .menu-backdrop { position: fixed; inset: 0; z-index: 5; }
-.toasts { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); display: grid; gap: 8px; z-index: 7; width: max-content; max-width: calc(100vw - 32px); }
+/* 放在上方：下方是字幕和工具栏 */
+.toasts { position: fixed; left: 50%; top: 60px; transform: translateX(-50%); display: grid; gap: 8px; z-index: 7; width: max-content; max-width: calc(100vw - 32px); }
 .toast { padding: 10px 16px; border-radius: 8px; background: #edf2f0; color: #17211f; }
 
 .on-air { color: #ff8a80; font-size: .875rem; }
@@ -172,6 +173,30 @@ button.player-note { background: var(--accent); }
 .saved-board .board-canvas { flex: 1; min-height: 0; }
 .breakout-status { display: flex; gap: 8px; align-items: center; color: #ffc46b; font-size: .875rem; }
 .breakout-status button { min-height: 28px; padding: 0 10px; color: var(--ink); }
+.stage-area { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+.captions { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 3; width: max-content; max-width: min(860px, calc(100% - 24px)); display: grid; gap: 4px; padding: 8px 16px; border-radius: 8px; background: rgb(0 0 0 / .78); color: #fff; font-size: 1.125rem; pointer-events: none; }
+.captions p { overflow-wrap: anywhere; }
+.captions b { margin-right: 8px; color: #7fdcc8; font-weight: 600; }
+.caption-settings { display: grid; gap: 12px; width: min(320px, calc(100vw - 64px)); }
+.record { max-width: 860px; margin: 0 auto; padding: 24px; display: grid; gap: 24px; }
+.record > header, .record-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.minutes { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.minutes h1 { font-size: 1.25rem; }
+.minutes h2 { margin-top: 12px; }
+.minutes h3 { margin: 4px 0 0; font-size: 1rem; }
+.minutes-list { list-style: disc; padding-left: 1.25em; display: grid; gap: 4px; }
+.minutes-list .todo { list-style: none; margin-left: -1.25em; display: flex; gap: 8px; align-items: baseline; }
+.minutes-list .todo input { pointer-events: none; transform: translateY(3px); }
+.minutes-editor { min-height: 420px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.transcript { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.transcript li { display: grid; grid-template-columns: 5em minmax(0, 1fr) auto; gap: 0 12px; align-items: baseline; }
+.transcript strong { grid-column: 1 / -1; margin-top: 8px; }
+.transcript time { font-size: .8125rem; }
+.transcript form { grid-column: 2 / -1; }
+.transcript form textarea { flex: 1; min-width: 200px; }
+.line-actions { opacity: 0; }
+.transcript li:hover .line-actions, .line-actions:focus-within { opacity: 1; }
+@media (hover: none) { .line-actions { opacity: 1; } }
 .recorder .room-body { padding: 8px; }
 .recorder .tile-actions { display: none; }
 

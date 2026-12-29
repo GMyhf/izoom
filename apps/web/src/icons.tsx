@@ -28,4 +28,5 @@ export const MoreIcon = icon(<path d="M5.500 12h.01M12 12h.01M18.500 12h.01" str
 export const RecordIcon = icon(<><circle cx="12" cy="12" r="8.500" /><circle cx="12" cy="12" r="3.500" fill="currentColor" /></>);
 export const HandIcon = icon(<path d="M8 12.500V6a1.500 1.500 0 0 1 3 0v5-6.500a1.500 1.500 0 0 1 3 0V11 6.500a1.500 1.500 0 0 1 3 0V14c0 4-2.300 6.500-5.500 6.500-2.700 0-4-1.200-5.300-3.500L4.300 13.600c-.8-1.500 1.200-2.700 2.200-1.400L8 14" />);
 export const BoardIcon = icon(<><rect x="3" y="4" width="18" height="13" rx="2" /><path d="m8 13 5.500-5.500 2 2L10 15H8v-2ZM9 20.500h6" /></>);
+export const CaptionIcon = icon(<><rect x="3" y="5" width="18" height="14" rx="2.500" /><path d="M7 11h4M13 11h4M7 15h7M16 15h1" /></>);
 export const QuestionIcon = icon(<><circle cx="12" cy="12" r="8.500" /><path d="M9.800 9.700a2.300 2.300 0 1 1 3.300 2.200c-.7.4-1.100.8-1.100 1.600M12 16.300h.01" /></>);

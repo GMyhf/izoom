@@ -3,6 +3,7 @@ import { formatMeetingNumber, LIMITS, parseMeetingNumber, type Meeting, type Use
 import { api, errorText, inviteLink, RequestError } from './api.ts';
 import { navigate } from './App.tsx';
 import { MyBoards } from './Boards.tsx';
+import { MyRecords } from './Records.tsx';
 import { MyRecordings } from './Recordings.tsx';
 
 export function Home({ user, onUser }: { user: User | null; onUser: (user: User | null) => void }) {
@@ -20,7 +21,7 @@ export function Home({ user, onUser }: { user: User | null; onUser: (user: User 
       </header>
       <main className="home-main">
         <JoinForm />
-        {user ? <div className="home-column"><MyMeetings onSignedOut={() => onUser(null)} /><MyRecordings /><MyBoards /></div> : <LoginForm onUser={onUser} />}
+        {user ? <div className="home-column"><MyMeetings onSignedOut={() => onUser(null)} /><MyRecords /><MyRecordings /><MyBoards /></div> : <LoginForm onUser={onUser} />}
       </main>
     </div>
   );
@@ -137,7 +138,7 @@ function MyMeetings({ onSignedOut }: { onSignedOut: () => void }) {
     }
   };
   const remove = async (meeting: Meeting) => {
-    if (!confirm(`删除“${meeting.title}”？邀请链接会失效。`)) return;
+    if (!confirm(`删除“${meeting.title}”？邀请链接会失效，这场会议的白板和文字记录也会一起删除。`)) return;
     await api.deleteMeeting(meeting.id).catch(fail);
     reload();
   };

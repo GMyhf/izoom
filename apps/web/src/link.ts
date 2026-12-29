@@ -3,7 +3,7 @@ import {
 } from '@izoom/shared';
 
 export interface LinkSnapshot { state: MeetingState | null; chat: ChatMessage[]; connected: boolean }
-export type LinkEvent = Extract<ServerMessage, { type: 'reaction' | 'ask-unmute' | 'notice' | 'board' | 'cursor' | 'ink' | 'ink-remove' }>;
+export type LinkEvent = Extract<ServerMessage, { type: 'reaction' | 'ask-unmute' | 'notice' | 'caption' | 'board' | 'cursor' | 'ink' | 'ink-remove' }>;
 
 const FINAL = new Set<number>(Object.values(CLOSE));
 

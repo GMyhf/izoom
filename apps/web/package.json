@@ -6,7 +6,8 @@
   "scripts": {
     "assets": "node scripts/copy-assets.mjs",
     "dev": "npm run assets && vite",
-    "build": "npm run assets && vite build"
+    "build": "npm run assets && vite build",
+    "test": "node --test 'test/**/*.test.ts'"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.1",

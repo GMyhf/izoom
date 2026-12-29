@@ -25,6 +25,10 @@ export interface Config {
   recorderUrl: string;
   /** 录像保留天数 */
   recordingDays: number;
+  /** 字幕进程调用后端时用；没配置则不提供字幕 */
+  internalKey: string | undefined;
+  ollamaUrl: string;
+  minutesModel: string;
 }
 
 export function loadConfig(): Config {
@@ -42,5 +46,8 @@ export function loadConfig(): Config {
     ffmpeg: process.env.FFMPEG ?? '/opt/homebrew/bin/ffmpeg',
     recorderUrl: process.env.RECORDER_URL ?? `http://host.docker.internal:${process.env.RECORDER_PORT ?? 3180}/recorder.html`,
     recordingDays: Number(process.env.RECORDING_DAYS ?? 30),
+    internalKey: process.env.INTERNAL_KEY || undefined,
+    ollamaUrl: process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434',
+    minutesModel: process.env.MINUTES_MODEL ?? 'deepseek-r1:14b',
   };
 }

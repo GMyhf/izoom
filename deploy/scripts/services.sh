@@ -5,6 +5,8 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD; BIN=/opt/homebrew/bin; DOMAIN=gui/$(id -u); AGENTS=$HOME/Library/LaunchAgents
 INSTANCE=$(sed -n 's/^INSTANCE=//p' .env); INSTANCE=${INSTANCE:-izoom}
 NAMES=(redis livekit server caddy)
+# 字幕进程要先装好 Python 环境（deploy.sh 会装）
+[ ! -x workers/captions/.venv/bin/python ] || NAMES+=(captions)
 mkdir -p data/log "$AGENTS"; chmod 700 data
 
 plist() { # 名称 命令 参数...
@@ -38,11 +40,14 @@ egress() { # 录制容器；Docker 没开时只提醒，不影响开会
 }
 case ${1:-} in
   install)
+    # 旧环境没有这个密钥，补上
+    grep -q '^INTERNAL_KEY=.' .env || echo "INTERNAL_KEY=$(openssl rand -hex 32)" >> .env
     python3 deploy/scripts/render.py
     plist redis "$BIN/redis-server" "$ROOT/data/etc/redis.conf"
     plist livekit "$BIN/livekit-server" --config "$ROOT/data/etc/livekit.yaml"
     plist server "$BIN/node" --env-file="$ROOT/.env" "$ROOT/apps/server/src/main.ts"
     plist caddy "$BIN/caddy" run --config "$ROOT/data/etc/Caddyfile" --adapter caddyfile
+    [ ! -x workers/captions/.venv/bin/python ] || plist captions "$ROOT/workers/captions/.venv/bin/python" -u "$ROOT/workers/captions/main.py"
     # 配置是挂载进容器的，内容变了也要重建才生效
     stop; start; egress --force-recreate; sleep 2; status ;;
   restart) stop; start; sleep 2; status ;;

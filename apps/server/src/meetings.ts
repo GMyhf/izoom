@@ -1,7 +1,7 @@
 import { randomInt, timingSafeEqual } from 'node:crypto';
 import {
   cleanName, LIMITS, publishRights,
-  type Breakout, type Meeting, type MeetingInput, type MeetingSettings, type MeetingStatus, type PublishRights, type Role, type User,
+  type Breakout, type CaptionLang, type Meeting, type MeetingInput, type MeetingSettings, type MeetingStatus, type PublishRights, type Role, type User,
 } from '@izoom/shared';
 import { newId, newSecret, sha256 } from './auth.ts';
 import type { Db } from './db.ts';
@@ -14,6 +14,7 @@ export interface MeetingRow {
   waiting_room: number; locked: number; allow_share: number; allow_unmute: number; allow_chat: number;
   allow_audience_chat: number; watch_passcode: string; live_on: number;
   allow_draw: number; board_open: number; breakout: string | null;
+  captions_on: number; caption_lang: CaptionLang;
 }
 
 export interface ParticipantRow {
@@ -114,11 +115,11 @@ export function setStatus(db: Db, id: string, status: MeetingStatus): void {
   if (status === 'live') {
     db.prepare(`UPDATE meetings SET status = 'live', started_at = COALESCE(started_at, ?) WHERE id = ? AND status != 'ended'`).run(now, id);
   } else if (status === 'ended') {
-    db.prepare(`UPDATE meetings SET status = 'ended', ended_at = ? WHERE id = ?`).run(now, id);
+    db.prepare(`UPDATE meetings SET status = 'ended', ended_at = ?, captions_on = 0 WHERE id = ?`).run(now, id);
   } else {
     // 人都走了：下次开会重新过门禁，临时任命和限制也一并清掉
     const { changes } = db.prepare(`UPDATE meetings SET status = 'idle', locked = 0, allow_share = 1, allow_unmute = 1, allow_chat = 1, allow_audience_chat = 1,
-                                    allow_draw = 1, board_open = 0, breakout = NULL
+                                    allow_draw = 1, board_open = 0, breakout = NULL, captions_on = 0
                                     WHERE id = ? AND status = 'live'`).run(id);
     if (changes) {
       // 还连着的等候者和观众保持原状，主持人回来后接着用；请上台的观众回到观众席

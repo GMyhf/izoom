@@ -1,3 +1,4 @@
+import { createBlurGuard } from './blur-guard.ts';
 import {
   AudioPresets, LocalVideoTrack, Room, ScreenSharePresets, VideoPresets,
   type RoomOptions, type ScreenShareCaptureOptions,
@@ -11,14 +12,22 @@ export interface Prefs {
   camId?: string;
   speakerId?: string;
   blur: boolean;
+  /** 是否在画面上显示字幕 */
+  captions: boolean;
 }
 
 const KEY = 'izoom.prefs';
+/** 虚化从开始加载到确认跑得动之间存在的标记 */
+const BLUR_TRIAL = 'izoom.blur-trial';
 
 export function loadPrefs(): Prefs {
-  const defaults: Prefs = { name: '', mic: true, cam: true, blur: false };
+  const defaults: Prefs = { name: '', mic: true, cam: true, blur: false, captions: true };
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+    const prefs: Prefs = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+    // 上次开虚化时页面没走完就没了，多半是卡死后被强行关掉：别再自动打开
+    if (prefs.blur && localStorage.getItem(BLUR_TRIAL)) prefs.blur = false;
+    localStorage.removeItem(BLUR_TRIAL);
+    return prefs;
   } catch {
     return defaults;
   }
@@ -66,20 +75,62 @@ export const screenShareOptions: ScreenShareCaptureOptions = {
 export const canShareScreen = () => typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 export const canPickSpeaker = () => 'setSinkId' in HTMLMediaElement.prototype;
 
+/** 太慢而自动关掉虚化时触发 */
+export const blurEvents = new EventTarget();
+export const BLUR_TOO_SLOW = '这台电脑带不动背景虚化，已自动关闭';
+
+const blurWanted = new WeakMap<LocalVideoTrack, boolean>();
+
 /** 开关背景虚化；处理库较大，用到时才加载 */
 export async function applyBlur(track: LocalVideoTrack, on: boolean): Promise<void> {
+  blurWanted.set(track, on);
   if (!on) {
     if (track.getProcessor()) await track.stopProcessor();
     return;
   }
   if (track.getProcessor()) return;
-  const { BackgroundProcessor, supportsBackgroundProcessors } = await import('@livekit/track-processors');
-  if (!supportsBackgroundProcessors()) throw new Error('当前浏览器不支持背景虚化');
-  await track.setProcessor(BackgroundProcessor({
-    mode: 'background-blur',
-    blurRadius: 12,
-    assetPaths: { tasksVisionFileSet: '/segmenter/wasm', modelAssetPath: '/segmenter/selfie_segmenter.tflite' },
-  }));
+  const mark = (pending: boolean) => {
+    try {
+      if (pending) localStorage.setItem(BLUR_TRIAL, '1');
+      else localStorage.removeItem(BLUR_TRIAL);
+    } catch {
+      // 隐私模式下写不进去，只是少一层保护
+    }
+  };
+  mark(true);
+  try {
+    const { BackgroundProcessor, supportsBackgroundProcessors } = await import('@livekit/track-processors');
+    if (!supportsBackgroundProcessors()) throw new Error('当前浏览器不支持背景虚化');
+    // 加载期间可能已经取消了
+    if (!blurWanted.get(track)) return mark(false);
+    const guard = createBlurGuard();
+    let stopped = false;
+    await track.setProcessor(BackgroundProcessor({
+      mode: 'background-blur',
+      blurRadius: 12,
+      maxFps: 20,
+      assetPaths: { tasksVisionFileSet: '/segmenter/wasm', modelAssetPath: '/segmenter/selfie_segmenter.tflite' },
+      onFrameProcessed: ({ processingTimeMs }) => {
+        if (stopped) return;
+        const giveUp = guard.push(processingTimeMs);
+        if (guard.settled && !giveUp) mark(false);
+        if (!giveUp) return;
+        stopped = true;
+        blurWanted.set(track, false);
+        mark(false);
+        void track.stopProcessor().catch(() => {});
+        blurEvents.dispatchEvent(new Event('too-slow'));
+      },
+    }));
+    // 加载模型期间取消的
+    if (!blurWanted.get(track)) {
+      mark(false);
+      if (track.getProcessor()) await track.stopProcessor();
+    }
+  } catch (error) {
+    mark(false);
+    throw error;
+  }
 }
 
 export function deviceErrorText(error: unknown, device: string): string {

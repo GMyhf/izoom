@@ -4,9 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { formatMeetingNumber, isManager, REACTIONS, type Command, type JoinResponse } from '@izoom/shared';
 import { api, errorText, watchLink } from '../api.ts';
 import { CopyButton, inviteText } from '../Home.tsx';
-import { BoardIcon, CamIcon, CamOffIcon, CaretIcon, ChatIcon, CloseIcon, GridIcon, InviteIcon, LeaveIcon, MicIcon, MicOffIcon, PeopleIcon, PollIcon, ReactIcon, QuestionIcon, RecordIcon, ShareIcon, SpeakerViewIcon } from '../icons.tsx';
+import { BoardIcon, CamIcon, CamOffIcon, CaptionIcon, CaretIcon, ChatIcon, CloseIcon, GridIcon, InviteIcon, LeaveIcon, MicIcon, MicOffIcon, PeopleIcon, PollIcon, ReactIcon, QuestionIcon, RecordIcon, ShareIcon, SpeakerViewIcon } from '../icons.tsx';
 import type { MeetingLink } from '../link.ts';
-import { applyBlur, canPickSpeaker, canShareScreen, deviceErrorText, screenShareOptions, type Prefs } from '../media.ts';
+import { applyBlur, BLUR_TOO_SLOW, blurEvents, canPickSpeaker, canShareScreen, deviceErrorText, screenShareOptions, type Prefs } from '../media.ts';
+import { Captions, CaptionSettings } from './Captions.tsx';
 import { Chat } from './Chat.tsx';
 import { Breakout, useCountdown } from './Breakout.tsx';
 import { MeetingContext, useMeeting, useReactions } from './context.ts';
@@ -42,7 +43,7 @@ const PANEL_TITLE: Record<Panel, string> = { people: '参会者', chat: '聊天'
 function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceState }: Props) {
   const [view, setView] = useState<View>('gallery');
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [menu, setMenu] = useState<'mic' | 'cam' | 'invite' | 'react' | 'record' | 'collab' | 'leave' | null>(null);
+  const [menu, setMenu] = useState<'mic' | 'cam' | 'invite' | 'react' | 'record' | 'captions' | 'collab' | 'leave' | null>(null);
   const [askedBy, setAskedBy] = useState<string | null>(null);
   const reactions = useReactions(link);
   const [showOwnShare, setShowOwnShare] = useState(false);
@@ -111,6 +112,8 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
   const live = meeting?.program.live ?? 'off';
   useEffect(() => { if (recording !== 'off') notify('本次会议正在录制'); }, [recording !== 'off']);
   useEffect(() => { if (live !== 'off') notify('本次会议正在直播，观众能看到画面、听到声音'); }, [live !== 'off']);
+  const captions = meeting?.captions.status ?? 'off';
+  useEffect(() => { if (captions !== 'off') notify('本次会议正在生成字幕和文字记录'); }, [captions !== 'off']);
   const unanswered = manager ? (meeting?.questions.filter((q) => q.answer === null).length ?? 0) : 0;
   const handsUp = meeting?.audience.filter((p) => p.handAt).length ?? 0;
 
@@ -197,6 +200,16 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
     if (track) await applyBlur(track, blur).catch((e) => { onPrefs({ blur: false }); notify(errorText(e)); });
   };
 
+  useEffect(() => {
+    const onSlow = () => {
+      onPrefs({ blur: false });
+      onDeviceState({ blur: false });
+      notify(BLUR_TOO_SLOW);
+    };
+    blurEvents.addEventListener('too-slow', onSlow);
+    return () => blurEvents.removeEventListener('too-slow', onSlow);
+  }, [onPrefs, notify]);
+
   const pickDevice = async (kind: MediaDeviceKind, id: string) => {
     try {
       await room.switchActiveDevice(kind, id);
@@ -259,6 +272,7 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
         {(state !== ConnectionState.Connected || (meeting && !connected)) && <span className="reconnecting" role="status">网络不稳，正在重连…</span>}
         {recording !== 'off' && <span className="on-air">● {recording === 'on' ? '录制中' : meeting?.breakout ? '录制等待主会场有人' : '正在启动录制…'}</span>}
         {live !== 'off' && <span className="on-air">● {live === 'on' ? `直播中，${meeting!.program.viewers} 人观看` : '正在启动直播…'}</span>}
+        {captions !== 'off' && <span className="on-air">● {captions === 'on' ? '文字记录中' : '正在启动字幕…'}</span>}
         {!!meeting?.breakout && <BreakoutStatus />}
         {meeting?.settings.locked && <span className="muted">已锁定</span>}
         <span className="room-bar-actions">
@@ -291,7 +305,10 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
       )}
 
       <div className="room-body">
-        <Stage view={view} showOwnShare={sharing && showOwnShare} />
+        <div className="stage-area">
+          <Stage view={view} showOwnShare={sharing && showOwnShare} />
+          {captions !== 'off' && prefs.captions && <Captions />}
+        </div>
         {panel && (
           <aside className="side" aria-label={PANEL_TITLE[panel]}>
             <h2>{PANEL_TITLE[panel]}{panel === 'people' && `（${participants.length}）`}<button className="icon" aria-label={`关闭${PANEL_TITLE[panel]}`} onClick={() => setPanel(null)}><CloseIcon /></button></h2>
@@ -357,6 +374,13 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
                 <button onClick={() => { setMenu(null); setPanel('breakout'); }}>分组讨论</button>
               </div>
             )}
+          </div>
+        )}
+        {meeting && (manager || captions !== 'off') && (
+          <div className="split">
+            <button className={captions !== 'off' && prefs.captions ? 'active' : ''} aria-expanded={manager ? menu === 'captions' : undefined}
+              onClick={() => (manager ? toggleMenu('captions') : onPrefs({ captions: !prefs.captions }))}><CaptionIcon /><span>{manager ? '字幕' : prefs.captions ? '隐藏字幕' : '显示字幕'}</span></button>
+            {menu === 'captions' && <div className="menu right"><CaptionSettings show={prefs.captions} onShow={(on) => onPrefs({ captions: on })} onDone={() => setMenu(null)} /></div>}
           </div>
         )}
         {manager && meeting && (

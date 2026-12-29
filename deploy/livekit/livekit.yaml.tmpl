@@ -9,6 +9,8 @@ rtc:
   use_external_ip: false
   node_ip: ${PUBLIC_IP}
   advertise_internal_ip: true
+  # 客户端靠它得知自己的公网地址；默认是 Google 的，国内不一定连得上
+  stun_servers: ["stun.cloudflare.com:3478", "stun.miwifi.com:3478"]
 redis:
   address: 127.0.0.1:${REDIS_PORT}
   password: ${REDIS_PASSWORD}

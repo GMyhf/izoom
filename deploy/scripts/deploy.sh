@@ -15,4 +15,4 @@ wait $A; wait $B; wait $C || { cat /tmp/izoom-test.$$; exit 1; }; wait $D; rm -f
 # 升级可能改动表结构，先留一份备份（保留最近 10 份）
 ssh -o BatchMode=yes "$HOST" "cd ~/$DIR"'  2>/dev/null && [ -f data/izoom.db ] && umask 077 && mkdir -p data/backup && sqlite3 data/izoom.db ".backup data/backup/$(date +%Y%m%d-%H%M%S).db" && ls -t data/backup/*.db | tail -n +11 | xargs rm -f || true'
 deploy/scripts/sync.sh
-ssh -o BatchMode=yes "$HOST" 'export PATH=/opt/homebrew/bin:$PATH; cd ~/'"$DIR"' && umask 077 && npm ci --omit=dev --workspace apps/server --include-workspace-root=false --no-audit --no-fund 2>&1 | tail -2 && deploy/scripts/services.sh install'
+ssh -o BatchMode=yes "$HOST" 'export PATH=/opt/homebrew/bin:$PATH; cd ~/'"$DIR"' && umask 077 && npm ci --omit=dev --workspace apps/server --include-workspace-root=false --no-audit --no-fund 2>&1 | tail -2 && (cd workers/captions && uv sync --frozen --quiet) && deploy/scripts/services.sh install'

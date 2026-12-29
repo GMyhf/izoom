@@ -118,9 +118,11 @@ test('手机屏幕、演讲者视图和背景虚化', async ({ browser }) => {
   await host.getByRole('button', { name: '视频设置' }).click();
   await host.getByLabel('虚化背景').check();
   await expect.poll(() => requests.some((u) => u.endsWith('.tflite')), { timeout: 30_000 }).toBe(true);
-  await host.waitForTimeout(3000);
-  await expect(host.locator('.toast')).toHaveCount(0);
-  await expect(host.getByLabel('虚化背景')).toBeChecked();
+  await host.waitForTimeout(6000);
+  // 有显卡加速的机器上应当一直开着；没有的会自动关掉并说明
+  const slow = await host.locator('.toast', { hasText: '带不动背景虚化' }).count();
+  if (process.platform === 'darwin') expect(slow).toBe(0);
+  if (!slow) await expect(host.getByLabel('虚化背景')).toBeChecked();
   expect(requests.filter((u) => /^https?:/.test(u) && !u.startsWith(new URL(host.url()).origin))).toEqual([]);
   await expectPlaying(guest, tile('王老师'));
 });

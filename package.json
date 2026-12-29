@@ -10,7 +10,7 @@
     "dev:server": "npm run dev -w apps/server",
     "dev:web": "npm run dev -w apps/web",
     "build": "npm run build -w apps/web",
-    "typecheck": "tsc -p apps/server & tsc -p apps/web & wait",
+    "typecheck": "tsc -p apps/server && tsc -p apps/web",
     "test": "npm test -w apps/server && npm test -w apps/web",
     "e2e": "playwright test -c tests/e2e/playwright.config.ts"
   },

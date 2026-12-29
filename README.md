@@ -14,6 +14,8 @@
 
 权限规则在 `packages/shared/src/permissions.ts`，由后端判定；发言和共享由 LiveKit 强制执行。
 
+怎么开会、录制、恢复数据见 [使用说明](docs/使用说明.md)。
+
 ## 目录
 
 - `apps/web`：React 前端
@@ -47,9 +49,20 @@ IZOOM_PUBLIC=1 IZOOM_DIR=izoom npm run e2e -- public-path  # 从校外验证音�
 node apps/server/src/cli.ts add <用户名> <显示名称>   # 建主持人账号，密码按提示输入
 node apps/server/src/cli.ts passwd <用户名>          # 重设密码
 deploy/scripts/services.sh status|restart|stop       # 管理服务
+deploy/scripts/restore.sh data/backup/daily/<文件>   # 用备份恢复数据库，先显示两边各有多少内容再确认
 ```
 
 密钥在 `.env`，数据、日志和证书在 `data/`，两者都不进仓库。
+
+## 值守与备份
+
+`apps/server/src/guard-main.ts` 由 launchd 每 5 分钟运行一次，不依赖后端：
+
+- 每天 4 点后备份一次数据库到 `data/backup/daily/`，关机错过了就开机后补。先检查完整再压缩，全部成功才算数。保留最近 30 份，更早的每月一份，共 12 个月。
+- `.env` 里设了 `BACKUP_DIR` 就再复制一份过去，目录要事先建好。只有本机一份时，磁盘坏了备份也没了。录像不在备份范围内。
+- 日志超过 20 MB 压缩存档，各留 5 份。
+- 每次开机后替用户打开一次 Docker，录制容器停了会拉起来。
+- 后端、音视频、网站、字幕、Docker 或备份出问题，隔 2 分钟以上仍未恢复就写进 `data/status.json`，显示在主持人首页，并在 Studio 上弹出通知（测试环境不弹）。
 
 ## 录制与直播怎么工作
 

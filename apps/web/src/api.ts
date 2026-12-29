@@ -1,5 +1,5 @@
 import type {
-  ApiError, BoardElement, BoardInfo, JoinRequest, JoinResponse, Meeting, MeetingInput, MeetingRecord, Recording, RecordInfo, RoomToken, SharedRecording, User, WatchResponse,
+  ApiError, BoardElement, BoardInfo, JoinRequest, JoinResponse, Meeting, MeetingInput, MeetingRecord, Recording, RecordInfo, RoomToken, SharedRecording, SystemStatus, User, WatchResponse,
 } from '@izoom/shared';
 
 export class RequestError extends Error {
@@ -30,6 +30,7 @@ async function request<T>(method: string, url: string, body?: unknown, signal?: 
 
 export const api = {
   me: () => request<{ user: User | null }>('GET', '/api/auth/me').then((r) => r.user),
+  system: () => request<SystemStatus>('GET', '/api/system'),
   login: (username: string, password: string) => request<User>('POST', '/api/auth/login', { username, password }),
   logout: () => request('POST', '/api/auth/logout', {}),
   changePassword: (current: string, next: string) => request('POST', '/api/auth/password', { current, next }),

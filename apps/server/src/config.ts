@@ -23,6 +23,8 @@ export interface Config {
   ffmpeg: string;
   /** 录制组件打开的合成页面，从容器里访问 */
   recorderUrl: string;
+  /** 第二份数据库备份放在哪里，最好是另一块盘或 NAS；目录要事先建好 */
+  backupDir: string | undefined;
   /** 录像保留天数 */
   recordingDays: number;
   /** 字幕进程调用后端时用；没配置则不提供字幕 */
@@ -45,6 +47,7 @@ export function loadConfig(): Config {
     dataDir,
     ffmpeg: process.env.FFMPEG ?? '/opt/homebrew/bin/ffmpeg',
     recorderUrl: process.env.RECORDER_URL ?? `http://host.docker.internal:${process.env.RECORDER_PORT ?? 3180}/recorder.html`,
+    backupDir: process.env.BACKUP_DIR || undefined,
     recordingDays: Number(process.env.RECORDING_DAYS ?? 30),
     internalKey: process.env.INTERNAL_KEY || undefined,
     ollamaUrl: process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434',

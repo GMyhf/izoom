@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { test } from 'node:test';
 import { TokenVerifier } from 'livekit-server-sdk';
-import { app, db, joinOk, KEY, login, media, newMeeting, PASSWORD, post, SECRET, webhook } from './helpers.ts';
+import { emptyState, writeState } from '../src/guard.ts';
+import { app, dataDir, db, joinOk, KEY, login, media, newMeeting, PASSWORD, post, SECRET, webhook } from './helpers.ts';
 
 test('登录：密码错误被拒，正确后能识别身份，退出后失效', async () => {
   assert.equal((await post('/api/auth/login', { username: 'teacher', password: 'wrong' })).statusCode, 401);
@@ -149,4 +151,14 @@ test('webhook：验签，记录出入时间，房间结束后回到未开始', a
   media.rooms.clear();
   await webhook({ event: 'room_finished', room });
   assert.equal(status(), 'idle');
+});
+
+test('系统状态：只有主持人能看，问题来自值守程序留下的结果', async () => {
+  const system = (cookie = '') => app.inject({ method: 'GET', url: '/api/system', headers: { cookie } });
+  assert.equal((await system()).statusCode, 401);
+  const cookie = await login();
+  assert.deepEqual((await system(cookie)).json(), { problems: [], backupAt: null });
+  const problems = [{ key: 'docker', text: '录制不可用', seen: 1, since: 1 }, { key: 'site', text: '只见过一次', seen: 1, since: null }];
+  await writeState(path.join(dataDir, 'status.json'), { ...emptyState(), checkedAt: Date.now(), backupAt: 5, problems });
+  assert.deepEqual((await system(cookie)).json(), { problems: ['录制不可用'], backupAt: 5 });
 });

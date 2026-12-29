@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { formatMeetingNumber, LIMITS, parseMeetingNumber, type Meeting, type User } from '@izoom/shared';
+import { formatMeetingNumber, LIMITS, parseMeetingNumber, type Meeting, type SystemStatus, type User } from '@izoom/shared';
 import { api, errorText, inviteLink, RequestError } from './api.ts';
 import { navigate } from './App.tsx';
 import { MyBoards } from './Boards.tsx';
@@ -21,10 +21,30 @@ export function Home({ user, onUser }: { user: User | null; onUser: (user: User 
       </header>
       <main className="home-main">
         <JoinForm />
-        {user ? <div className="home-column"><MyMeetings onSignedOut={() => onUser(null)} /><MyRecords /><MyRecordings /><MyBoards /></div> : <LoginForm onUser={onUser} />}
+        {user ? <div className="home-column"><System /><MyMeetings onSignedOut={() => onUser(null)} /><MyRecords /><MyRecordings /><MyBoards /></div> : <LoginForm onUser={onUser} />}
       </main>
     </div>
   );
+}
+
+/** 录制、备份等后台功能出了问题时提醒主持人；一切正常就只留一行小字 */
+function System() {
+  const [status, setStatus] = useState<SystemStatus | null>(null);
+  useEffect(() => {
+    const load = () => api.system().then(setStatus, () => {});
+    void load();
+    const timer = setInterval(load, 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  if (status?.problems.length) {
+    return (
+      <section className="panel trouble" role="alert">
+        <h2>系统需要处理</h2>
+        <ul>{status.problems.map((text) => <li key={text}>{text}</li>)}</ul>
+      </section>
+    );
+  }
+  return status?.backupAt ? <p className="muted">系统正常，最近备份：{dateFormat.format(status.backupAt)}</p> : null;
 }
 
 function JoinForm() {

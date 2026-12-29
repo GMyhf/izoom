@@ -120,6 +120,6 @@ test('观看链接不能用来进会议；移出后画面停止', async ({ brows
   await host.locator('.controls').getByRole('button', { name: /^参会者/ }).click();
   await host.locator('.side li', { hasText: '路人' }).getByRole('button', { name: '移出' }).click();
   await expect(viewer.getByText('你已被移出直播')).toBeVisible();
-  const id = await host.evaluate(async () => (await (await fetch('/api/meetings')).json())[0].id as string);
+  const id = await host.evaluate(async () => (await (await fetch('/api/meetings')).json()).find((m: { number: string }) => location.pathname.endsWith(m.number)).id as string);
   expect(await viewer.evaluate(async (m) => (await fetch(`/api/live/${m}/master.m3u8`)).status, id)).toBe(403);
 });

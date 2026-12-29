@@ -117,7 +117,8 @@ test('开着字幕，人都走了之后会议照常散场，字幕进程也退�
   const { host } = await hostMeeting(browser);
   await startCaptions(host, '');
   await expect(host.getByText('● 文字记录中')).toBeVisible({ timeout: 20_000 });
-  const id = await host.evaluate(async () => (await (await fetch('/api/meetings')).json())[0].id as string);
+  // 并行的测试共用一个账号，要按会议号找自己的这场
+  const id = await host.evaluate(async () => (await (await fetch('/api/meetings')).json()).find((m: { number: string }) => location.pathname.endsWith(m.number)).id as string);
   await host.getByRole('button', { name: '结束', exact: true }).click();
   await host.getByRole('button', { name: '只有我离开' }).click();
   const status = () => host.evaluate(async (m) => (await (await fetch('/api/meetings')).json()).find((x: { id: string }) => x.id === m)?.status, id);

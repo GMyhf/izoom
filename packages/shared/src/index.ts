@@ -7,6 +7,13 @@ export * from './permissions.ts';
 
 export type MeetingStatus = 'idle' | 'live' | 'ended';
 
+/** 系统是否正常，显示在主持人首页 */
+export interface SystemStatus {
+  problems: string[];
+  /** 最近一次数据库备份 */
+  backupAt: number | null;
+}
+
 export interface User {
   id: string;
   username: string;

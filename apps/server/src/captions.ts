@@ -51,6 +51,8 @@ export class Captions {
 
     app.post<{ Body: { active: string[] } }>('/api/internal/captions/poll', {
       onRequest: authorize,
+      // 每秒一次，正常的不记，否则日志几乎全是它
+      logLevel: 'warn',
       schema: { body: { type: 'object', required: ['active'], properties: { active: { type: 'array', items: { type: 'string' } } } } },
     }, async (request) => {
       const wasAlive = this.alive;

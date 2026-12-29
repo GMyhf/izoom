@@ -12,6 +12,7 @@ import type { Db } from './db.ts';
 import type { Encoder } from './encoder.ts';
 import { HttpError } from './errors.ts';
 import { TrackSource } from 'livekit-server-sdk';
+import { describe, readState } from './guard.ts';
 import { Hub } from './hub.ts';
 import type { Media } from './livekit.ts';
 import type { Llm } from './llm.ts';
@@ -138,6 +139,10 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
     reply.setCookie(COOKIE, createSession(db, userId), { ...cookieOptions, maxAge: SESSION_MS / 1000 });
 
   app.get('/api/health', async () => ({ ok: true }));
+  app.get('/api/system', async (request) => {
+    requireUser(request);
+    return describe(await readState(path.join(dataDir, 'status.json')), Date.now());
+  });
 
   /** 浏览器标识的摘要；第一次来就发一个 */
   const clientHash = (request: FastifyRequest, reply: FastifyReply): string => {

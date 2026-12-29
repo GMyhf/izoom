@@ -5,7 +5,7 @@ const [link, count, seconds] = process.argv.slice(2);
 const { origin, pathname, hash } = new URL(link);
 const number = pathname.split('/').pop();
 const passcode = new URLSearchParams(hash.slice(1)).get('pwd');
-const stats = { entered: 0, queued: 0, connected: 0, segments: 0, bytes: 0, errors: {}, slow: 0, playlistMs: [], stalled: 0, low: 0 };
+const stats = { entered: 0, queued: 0, connected: 0, segments: 0, bytes: 0, errors: {}, slow: 0, playlistMs: [], stalled: 0, low: 0, peak: 0 };
 const fail = (why) => { stats.errors[why] = (stats.errors[why] ?? 0) + 1; };
 const deadline = Date.now() + Number(seconds) * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23,15 +23,22 @@ async function viewer(i) {
     if (!res.ok) return fail(`入场 ${res.status}`);
     for (const c of res.headers.getSetCookie()) { const [k, v] = c.split(';')[0].split('='); jar.set(k, v); }
     info = await res.json();
+    // 截止后先来的人陆续离开，这时才轮到的不算，否则会以为超过了上限
+    if (Date.now() > deadline) return;
     if (info.status === 'ok') break;
     if (!waited) { waited = true; stats.queued++; }
-    if (Date.now() > deadline) return;
     await sleep(5000);
   }
   stats.entered++;
   const socket = new WebSocket(`${origin.replace('http', 'ws')}/api/ws`);
   socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', ticket: info.ticket }));
-  socket.onmessage = (e) => { if (i === 0 && JSON.parse(e.data).state?.program.low) stats.low = 1; };
+  socket.onmessage = (e) => {
+    const program = i === 0 && JSON.parse(e.data).state?.program;
+    if (!program) return;
+    if (program.low) stats.low = 1;
+    // 后端统计的同时在线人数
+    stats.peak = Math.max(stats.peak, program.viewers);
+  };
   await new Promise((r) => { socket.addEventListener('message', r, { once: true }); socket.addEventListener('close', r, { once: true }); });
   if (socket.readyState !== WebSocket.OPEN) return fail('实时连接');
   stats.connected++;

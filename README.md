@@ -123,3 +123,7 @@ node tests/minutes/try.ts [模型]                                # 用示例会
 | UDP 7882 | 音视频 | 所有网卡 |
 | TCP 7881 | UDP 不通时的音视频备用通道 | 所有网卡 |
 | 7880 / 3100 / 3180 / 6390 | LiveKit 接口、后端、录制合成页、Redis | 本机（7880 测试期另含 Tailscale） |
+
+## 许可证
+
+[MIT](LICENSE)。`workers/captions/silero_vad.onnx` 来自 [Silero VAD](https://github.com/snakers4/silero-vad) v6.3，也是 MIT，许可证原文在同目录的 `LICENSE-silero-vad`。

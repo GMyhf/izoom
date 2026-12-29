@@ -57,6 +57,7 @@ export class Hub {
   readonly #dirty = new Set<string>();
   readonly #pinger: NodeJS.Timeout;
   readonly #program: () => Program;
+  readonly #end: (meeting: MeetingRow) => Promise<void>;
   readonly #captions: Captions;
   readonly #lastSeen = new Map<string, number>();
   /** 录制页的连接，不算参会者 */
@@ -67,8 +68,12 @@ export class Hub {
   /** 整台服务器共用一条上行，所以闸门也是全局的 */
   readonly gate: Gate;
 
-  constructor(db: Db, media: Media, captions: Captions, program: () => Program, uplinkMbps: number, onError: (error: unknown) => void) {
+  constructor(
+    db: Db, media: Media, captions: Captions, program: () => Program, end: (meeting: MeetingRow) => Promise<void>,
+    uplinkMbps: number, onError: (error: unknown) => void,
+  ) {
     this.#program = program;
+    this.#end = end;
     this.#captions = captions;
     this.gate = new Gate(uplinkMbps, () => this.#load());
     this.#db = db;
@@ -415,6 +420,10 @@ export class Hub {
         this.#toAdmitted(room, { type: 'chat', message }, (p) => (to ? p.identity === self.identity || p.identity === to.identity : audience || (p.role !== 'viewer' && p.room === self.room)));
         return;
       }
+      case 'end':
+        // 这条连接会随会议一起断开，主持人以断开原因作为回执
+        if (self.role !== 'host') deny();
+        return this.#end(meeting);
       case 'react':
         if (self.role === 'viewer') deny();
         if (!(REACTIONS as readonly string[]).includes(cmd.emoji)) deny('不支持这个表情');

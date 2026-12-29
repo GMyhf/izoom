@@ -40,7 +40,7 @@ async function startCaptions(host: Page, glossary: string) {
 }
 
 test('字幕：分清是谁说的，专有名词认得准，延迟在 3 秒内；散会后生成纪要', async () => {
-  test.setTimeout(280_000);
+  test.setTimeout(480_000);
   const [teacher, student] = (await Promise.all([
     speakingBrowser('Tingting', [[2, '期末考试定在一月八号下午两点。'], [14, '小明负责打印试卷，下周三之前完成。']]),
     speakingBrowser('Meijia', [[8, '好的，我来打印。二叉搜索树的中序遍历考不考？'], [24, '第九次作业推迟到下周四。']]),
@@ -78,7 +78,8 @@ test('字幕：分清是谁说的，专有名词认得准，延迟在 3 秒内�
     const delays = rows.flatMap(([id, ended]) => (arrived.has(id) ? [arrived.get(id)! - Number(ended)] : [])).sort((a, b) => a - b);
     console.log(`定稿延迟（毫秒，说完停顿判定之后）：${delays.join(' ')}`);
     expect(delays.length).toBeGreaterThan(2);
-    expect(delays.at(-1)).toBeLessThan(2400);
+    // 显卡被别的任务占满时会超时；记为失败，但继续检查后面的纪要
+    expect.soft(delays.at(-1)).toBeLessThan(2400);
 
     // 参会者可以自己隐藏
     await guest.getByRole('button', { name: '隐藏字幕' }).click();
@@ -90,7 +91,8 @@ test('字幕：分清是谁说的，专有名词认得准，延迟在 3 秒内�
     await host.locator('section', { hasText: '会议记录' }).getByRole('button', { name: '查看' }).first().click();
     await host.getByRole('button', { name: '现在就生成' }).click();
     const minutes = host.getByRole('region', { name: '纪要' });
-    await expect(minutes.getByRole('heading', { name: '待办' })).toBeVisible({ timeout: 170_000 });
+    // 平时约一分钟；显卡被别的任务占着时会慢几倍
+    await expect(minutes.getByRole('heading', { name: '待办' })).toBeVisible({ timeout: 300_000 });
     const text = await minutes.innerText();
     console.log(text);
     expect(text).toMatch(/考试/);

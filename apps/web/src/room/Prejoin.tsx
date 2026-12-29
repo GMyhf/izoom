@@ -5,6 +5,7 @@ import { errorText } from '../api.ts';
 import { CamIcon, CamOffIcon, MicIcon, MicOffIcon } from '../icons.tsx';
 import { applyBlur, BLUR_TOO_SLOW, blurEvents, canPickSpeaker, deviceErrorText, type Prefs } from '../media.ts';
 import { useDevices, useMicLevel } from './devices.ts';
+import { isSaving } from './useSaver.ts';
 
 interface Props {
   title: string;
@@ -42,9 +43,11 @@ function usePreview<T extends LocalAudioTrack | LocalVideoTrack>(on: boolean, ke
 }
 
 export function Prejoin({ title, prefs, onPrefs, passcode, onPasscode, busy, error, onJoin, onBack }: Props) {
+  const saving = isSaving(prefs.saver);
+  const blur = prefs.blur && !saving;
   // 入会时先关掉预览，把设备让给会议
   const cam = usePreview(prefs.cam && !busy, prefs.camId, () =>
-    createLocalVideoTrack({ deviceId: prefs.camId, resolution: VideoPresets.h720.resolution }), '摄像头');
+    createLocalVideoTrack({ deviceId: prefs.camId, resolution: (saving ? VideoPresets.h360 : VideoPresets.h720).resolution }), '摄像头');
   const mic = usePreview(prefs.mic && !busy, prefs.micId, () => createLocalAudioTrack({ deviceId: prefs.micId }), '麦克风');
   const level = useMicLevel(mic.track?.mediaStreamTrack);
   const cams = useDevices('videoinput', cam.track);
@@ -62,11 +65,11 @@ export function Prejoin({ title, prefs, onPrefs, passcode, onPasscode, busy, err
   }, [cam.track]);
 
   useEffect(() => {
-    if (prefs.blur) setBlurError('');
+    if (blur) setBlurError('');
     if (!cam.track) return;
     let stale = false;
-    setBlurBusy(prefs.blur);
-    applyBlur(cam.track, prefs.blur)
+    setBlurBusy(blur);
+    applyBlur(cam.track, blur)
       .catch((e) => {
         if (stale) return;
         setBlurError(errorText(e));
@@ -74,7 +77,7 @@ export function Prejoin({ title, prefs, onPrefs, passcode, onPasscode, busy, err
       })
       .finally(() => { if (!stale) setBlurBusy(false); });
     return () => { stale = true; };
-  }, [cam.track, prefs.blur]);
+  }, [cam.track, blur]);
   useEffect(() => {
     const onSlow = () => { setBlurError(BLUR_TOO_SLOW); onPrefs({ blur: false }); };
     blurEvents.addEventListener('too-slow', onSlow);
@@ -111,7 +114,7 @@ export function Prejoin({ title, prefs, onPrefs, passcode, onPasscode, busy, err
         {mic.error && <p className="error">{mic.error}</p>}
         <DeviceSelect label="摄像头" devices={cams} value={prefs.camId} onChange={(camId) => onPrefs({ camId })} />
         {canPickSpeaker() && <DeviceSelect label="扬声器" devices={speakers} value={prefs.speakerId} onChange={(speakerId) => onPrefs({ speakerId })} />}
-        <label className="check"><input type="checkbox" checked={prefs.blur} onChange={(e) => onPrefs({ blur: e.target.checked })} />虚化背景</label>
+        <label className="check"><input type="checkbox" checked={blur} disabled={saving} onChange={(e) => onPrefs({ blur: e.target.checked })} />虚化背景{saving && '（省电模式下不可用）'}</label>
         {blurBusy && <p className="muted" role="status">正在准备背景虚化，第一次要下载约 3 MB…</p>}
         {blurError && <p className="error" role="alert">{blurError}</p>}
         {error && <p className="error" role="alert">{error}</p>}

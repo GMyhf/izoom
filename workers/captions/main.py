@@ -108,16 +108,19 @@ class Session:
     def submit(self, identity: str, u: Utterance) -> None:
         loop = asyncio.get_running_loop()
 
-        def done(text: str) -> None:
+        def done(text: str, ended_at: float) -> None:
             # 中间结果没识别出内容就不发；定稿即使为空也要发，好让界面撤掉之前的中间结果
             if text or u.final:
                 segment = {
                     "id": u.id, "identity": identity, "text": text, "final": u.final,
-                    "startedAt": round(u.started_at * 1000), "endedAt": round(u.ended_at * 1000),
+                    "startedAt": round(u.started_at * 1000), "endedAt": round(ended_at * 1000),
                 }
                 loop.call_soon_threadsafe(self.app.results.put_nowait, (self.meeting_id, segment))
 
-        job = Job(u.id, u.audio, self.lang, self.prompt, done)
+        job = Job(
+            u.id, u.audio, self.lang, self.prompt, done,
+            speaker=f"{self.meeting_id}/{identity}", started_at=u.started_at, ended_at=u.ended_at,
+        )
         (self.app.transcriber.final if u.final else self.app.transcriber.partial)(job)
 
     async def close(self) -> None:

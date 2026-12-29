@@ -21,9 +21,9 @@ export async function enter(page: Page, name: string) {
   await page.getByRole('button', { name: '加入会议' }).click();
 }
 
-/** 主持人登录并立即开会，返回邀请链接 */
-export async function hostMeeting(browser: Browser): Promise<{ host: Page; link: string }> {
-  const host = await newPage(browser);
+/** 主持人登录并立即开会，返回邀请链接；需要先对页面做手脚时传入 page */
+export async function hostMeeting(browser: Browser, page?: Page): Promise<{ host: Page; link: string }> {
+  const host = page ?? await newPage(browser);
   await login(host);
   await host.getByRole('button', { name: '立即开会' }).click();
   await enter(host, '王老师');

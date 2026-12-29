@@ -36,7 +36,7 @@ export const api = {
   meetings: () => request<Meeting[]>('GET', '/api/meetings'),
   createMeeting: (input: MeetingInput) => request<Meeting>('POST', '/api/meetings', input),
   deleteMeeting: (id: string) => request('DELETE', `/api/meetings/${id}`),
-  endMeeting: (id: string) => request('POST', `/api/meetings/${id}/end`, {}),
+  endMeeting: (id: string, signal?: AbortSignal) => request('POST', `/api/meetings/${id}/end`, {}, signal),
   join: (number: string, body: JoinRequest, signal?: AbortSignal) =>
     request<JoinResponse>('POST', `/api/join/${number}`, body, signal),
   watch: (number: string, body: JoinRequest, signal?: AbortSignal) =>

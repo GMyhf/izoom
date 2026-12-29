@@ -4,6 +4,10 @@
 	skip_install_trust
 	default_sni ${SITE_HOST}
 	storage file_system ${ROOT}/data/caddy
+	# 不用 HTTP/3：路由器只转发网页的 TCP 端口，走 UDP 的请求会先卡住再退回
+	servers {
+		protocols h1 h2
+	}
 }
 
 # 最后的 https://:端口 接受任何地址：通过 Tailscale 共享过来的人，看到的 IP 可能和这里的不同

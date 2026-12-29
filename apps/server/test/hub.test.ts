@@ -191,6 +191,20 @@ test('结束会议：包括等候室里的人都会收到通知并断开', async
   assert.deepEqual([waiting.closed, host.closed], [CLOSE.ended, CLOSE.ended]);
 });
 
+test('在会议连接里结束会议：只有主持人可以，联席主持人不行', async () => {
+  const { meeting, cookie, host } = await start();
+  const a = await guest(meeting, '甲');
+  await host.ok({ type: 'set-cohost', identity: a.id, cohost: true });
+  await a.client.denied({ type: 'end' });
+  assert.equal(host.closed, undefined);
+  // 回执就是连接以“会议已结束”断开
+  void host.send({ type: 'end' }).catch(() => {});
+  await until(() => a.client.closed !== undefined && host.closed !== undefined);
+  assert.deepEqual([a.client.closed, host.closed], [CLOSE.ended, CLOSE.ended]);
+  assert.equal(media.rooms.size, 0);
+  assert.equal((await post(`/api/join/${meeting.number}`, { name: '王老师' }, cookie)).statusCode, 410);
+});
+
 test('人都走后再开会：重新过门禁，限制和任命清零，等候的人仍在', async () => {
   const { meeting, cookie, host } = await start();
   const a = await guest(meeting, '甲');

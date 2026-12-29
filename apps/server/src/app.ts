@@ -87,11 +87,21 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
   const onError = (error: unknown) => app.log.error(error);
   const captions = new Captions(db);
   const minutes = new Minutes(db, llm, onError);
-  const hub: Hub = new Hub(db, media, captions, () => program, uplinkMbps, onError);
+  const hub: Hub = new Hub(db, media, captions, () => program, (row) => endMeeting(row), uplinkMbps, onError);
   const program = new Program({
     db, media, encoder, dataDir, retentionDays: recordingDays, onError, freeBytes,
     changed: (id) => hub.changed(id), notice: (id, text) => hub.notice(id, text),
   });
+  /** 结束全部会议；重复调用无妨 */
+  const endMeeting = async (row: MeetingRow): Promise<void> => {
+    // 先落库再关房间：期间的新入会请求会看到“已结束”
+    setStatus(db, row.id, 'ended');
+    captions.stopped(row.id);
+    hub.endMeeting(row.id);
+    program.poke(row.id);
+    minutes.meetingOver(row.id);
+    await Promise.all(allRooms(row).map((name) => media.closeRoom(name)));
+  };
   app.addHook('preClose', async () => {
     hub.close();
     program.close();
@@ -208,14 +218,7 @@ export function buildApp({ db, media, encoder, dataDir, uplinkMbps, recordingDay
   });
 
   app.post<{ Params: { id: string } }>('/api/meetings/:id/end', async (request) => {
-    const row = ownMeeting(db, request.params.id, requireUser(request).id);
-    // 先落库再关房间：期间的新入会请求会看到“已结束”
-    setStatus(db, row.id, 'ended');
-    captions.stopped(row.id);
-    hub.endMeeting(row.id);
-    program.poke(row.id);
-    minutes.meetingOver(row.id);
-    await Promise.all(allRooms(row).map((name) => media.closeRoom(name)));
+    await endMeeting(ownMeeting(db, request.params.id, requireUser(request).id));
     return { ok: true };
   });
 

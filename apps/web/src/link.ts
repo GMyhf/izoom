@@ -66,11 +66,11 @@ export class MeetingLink {
     });
   }
 
-  send(cmd: Command): Promise<void> {
+  send(cmd: Command, timeout = 10_000): Promise<void> {
     return new Promise((resolve, reject) => {
       if (this.#socket?.readyState !== WebSocket.OPEN) return reject(new Error('连接中断，正在重连，请稍后再试'));
       const id = this.#nextId++;
-      const timer = setTimeout(() => done('服务器没有回应，请稍后再试'), 10_000);
+      const timer = setTimeout(() => done('服务器没有回应，请稍后再试'), timeout);
       const done = (error: string | undefined) => {
         clearTimeout(timer);
         this.#pending.delete(id);
@@ -82,7 +82,9 @@ export class MeetingLink {
     });
   }
 
-  close(): void {
+  /** 从别处得知会议已结束时带上原因，让还在等回执的指令知道 */
+  close(code?: number): void {
+    this.closeCode ??= code;
     this.#stopped = true;
     clearTimeout(this.#timer);
     this.#socket?.close();

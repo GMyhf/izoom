@@ -50,6 +50,8 @@ export type Command =
   | { type: 'breakout-move'; identity: string; room: number }
   | { type: 'breakout-close'; seconds: number }
   | { type: 'breakout-broadcast'; text: string }
+  /** 结束全部会议。走一直连着的 WebSocket，不依赖浏览器此刻能否新发请求 */
+  | { type: 'end' }
   /** 开关字幕与文字记录，或修改语言和专有名词 */
   | { type: 'captions'; on: boolean; lang: CaptionLang; glossary: string };
 

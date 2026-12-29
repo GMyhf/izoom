@@ -7,6 +7,7 @@ import { MeetingLink } from './link.ts';
 import { applyBlur, createRoom, deviceErrorText, loadPrefs, savePrefs, type Prefs } from './media.ts';
 import { Prejoin } from './room/Prejoin.tsx';
 import { RoomView } from './room/RoomView.tsx';
+import { isSaving, weakHardware } from './room/useSaver.ts';
 
 type Joined = Extract<JoinResponse, { status: 'ok' }>;
 type Phase =
@@ -87,12 +88,29 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
     old?.close();
     const link = new MeetingLink(ticket);
     // 主持人安排了分组、换组或收回：跟着换房间
-    link.subscribe(() => { if (linkRef.current === link) void followRoom(); });
+    link.subscribe(() => {
+      if (linkRef.current !== link) return;
+      if (link.closeCode === CLOSE.ended) meetingEnded();
+      else void followRoom();
+    });
     return (linkRef.current = link);
   };
-  const closeLink = () => {
-    linkRef.current?.close();
+  const closeLink = (code?: number) => {
+    linkRef.current?.close(code);
     linkRef.current = null;
+  };
+
+  /** 后端说会议已结束就直接退出，不等音视频那边断开：网络不好时可能要等很久 */
+  const meetingEnded = () => {
+    const room = roomRef.current;
+    // 还没进房间时，由正在进行的入会流程处理
+    if (!room) return;
+    abort.current?.abort();
+    roomRef.current = null;
+    currentRoom.current = null;
+    closeLink();
+    setPhase({ kind: 'left', title: LEFT_TEXT[DisconnectReason.ROOM_DELETED]!, canRejoin: false });
+    void room.disconnect();
   };
 
   /** 申请入会；主持人没到或在等候室时一直等 */
@@ -140,7 +158,8 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
 
   /** 连上一个房间并按开关状态打开设备；期间被取消则返回 null */
   const connectRoom = async (target: RoomToken, current: Prefs, signal: AbortSignal): Promise<{ room: Room; notices: string[] } | null> => {
-    const room = createRoom(current);
+    const saving = isSaving(current.saver);
+    const room = createRoom(current, saving);
     try {
       await room.connect(location.origin.replace(/^http/, 'ws'), target.token);
     } catch (error) {
@@ -172,7 +191,7 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
       if (evicted && self && self.room !== target.room) return void followRoom();
       const text = reason === undefined ? undefined : LEFT_TEXT[reason];
       if (text) {
-        closeLink();
+        closeLink(reason === DisconnectReason.ROOM_DELETED ? CLOSE.ended : undefined);
         setPhase({ kind: 'left', title: text, canRejoin: reason !== DisconnectReason.ROOM_DELETED && reason !== DisconnectReason.PARTICIPANT_REMOVED });
       } else {
         // 网络中断或服务器重启：用原身份自动重进，并恢复断线前的开关状态
@@ -182,17 +201,23 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
 
     // 麦克风和摄像头各自失败互不影响，也不妨碍入会
     const notices: string[] = [];
+    if (saving && current.saver === 'auto' && weakHardware && !toldWeak.current) {
+      toldWeak.current = true;
+      notices.push('这台电脑配置较低，已开启省电模式：画面质量降低，优先保证声音。可在视频设置里更改');
+    }
+    // 省电模式下不开虚化
+    const blur = current.blur && !saving;
     const me = room.localParticipant;
     const mic = current.mic && target.rights.speak;
     if (current.mic && !mic) notices.push('主持人已关闭自行发言，需要发言请举手');
-    deviceState.current = { mic, cam: current.cam, blur: current.blur };
+    deviceState.current = { mic, cam: current.cam, blur };
     await Promise.all([
       mic && me.setMicrophoneEnabled(true).catch((e) => {
         deviceState.current.mic = false;
         notices.push(deviceErrorText(e, '麦克风'));
       }),
       current.cam && me.setCameraEnabled(true).then(async (publication) => {
-        if (current.blur && publication?.videoTrack) {
+        if (blur && publication?.videoTrack) {
           await applyBlur(publication.videoTrack as Parameters<typeof applyBlur>[0], true)
             .catch((e) => notices.push(`背景虚化没有生效：${errorText(e)}`));
         }
@@ -233,6 +258,8 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
     else void followRoom();
   };
 
+  /** 低配电脑的说明只在第一次入会时显示 */
+  const toldWeak = useRef(false);
   const deviceState = useRef({ mic: false, cam: false, blur: false });
 
   const newAttempt = () => {
@@ -289,7 +316,7 @@ export function MeetingPage({ number, user }: { number: string; user: User | nul
         <RoomView
           key={phase.room.name}
           room={phase.room} link={phase.link} info={phase.info} initialNotices={phase.notices} prefs={prefs} onPrefs={updatePrefs}
-          onDeviceState={(change) => Object.assign(deviceState.current, change)}
+          onDeviceState={(change) => Object.assign(deviceState.current, change)} deviceState={() => deviceState.current}
         />
       );
     case 'waiting':

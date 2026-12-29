@@ -4,7 +4,7 @@
 
 目前完成：
 
-- 会议：主持人登录、即时与预约会议、入会预览、音视频、屏幕共享、画廊/演讲者视图、背景虚化、断线自动重进
+- 会议：主持人登录、即时与预约会议、入会预览、音视频、屏幕共享、画廊/演讲者视图、背景虚化、断线自动重进并恢复麦克风和摄像头、低配电脑的省电模式
 - 管理：主持人与联席主持人、等候室、锁定、静音与停止视频、限制发言和共享、移出
 - 互动：群聊与私聊、举手、表情、投票
 - 录制：720p MP4，回放、下载、分享链接，默认保留 30 天
@@ -29,10 +29,10 @@ Studio 上有两套互不影响的环境：正式 `~/izoom`（8443），测试 `
 
 ```bash
 npm install
-npm test                                              # 后端测试
+npm test                                              # 后端和前端单元测试
 IZOOM_DIR=izoom-test deploy/scripts/deploy.sh         # 部署测试环境
 deploy/scripts/deploy.sh                              # 部署正式环境；有人在开会时会拒绝，先自动备份数据库
-npm run e2e -- meeting manage program collab                 # 从开发机对测试环境跑浏览器测试
+npm run e2e -- meeting manage program collab saver           # 从开发机对测试环境跑浏览器测试
 deploy/scripts/e2e-on-studio.sh meeting manage        # 两地网络不好时，改在 Studio 上跑
 deploy/scripts/e2e-on-studio.sh captions              # 字幕与纪要，要用 macOS 的语音合成，只能在 Studio 上跑
 IZOOM_RESTART=1 deploy/scripts/e2e-on-studio.sh restart   # 开会、录制途中重启服务
@@ -72,6 +72,7 @@ deploy/scripts/services.sh status|restart|stop       # 管理服务
 - 模型是 `whisper-large-v3-turbo`（MLX），要求已经在 Studio 的 Hugging Face 缓存里，不联网下载。15 分钟没人说话会释放内存。
 - 专有名词存在主持人账号上，识别和纪要都会参考，对术语的准确度影响很大。
 - 纪要由后端调用本机 Ollama（`MINUTES_MODEL`，默认 `deepseek-r1:14b`），分三步：要点、决议和待办、对照原文复查待办。散会后排队，没有会议在用字幕时才开始。
+- 识别跟不上时（显卡被别的任务占用等）先停掉中间结果，只出定稿；积压时把同一个人相邻的几句合并识别，日志里会写“合并 N 句”。
 - 只记录主会场。声音不写磁盘，只保存文字。
 
 ```bash
@@ -83,6 +84,16 @@ node tests/minutes/try.ts [模型]                                # 用示例会
 ## 背景虚化
 
 逐帧在页面主线程里计算，没有显卡加速的电脑会被占满、整个页面点不动。`apps/web/src/blur-guard.ts` 按每帧耗时判断，带不动就自动关掉；没跑稳页面就没了的，下次打开不再自动开启。
+
+## 省电模式
+
+视频设置里可选自动、始终开启、不使用。开启后摄像头只发一路 360p，共享屏幕时再降到 180p，别人的画面也收低一档，背景虚化停用；共享的文字清晰度不变，帧率降低。自动模式在四线程及以下的电脑上入会就开启，其他电脑持续吃力约 12 秒才开启，判断在 `apps/web/src/load-guard.ts`，执行在 `room/useSaver.ts`。
+
+## 断线与散会
+
+- LiveKit 彻底重连后会重新发布麦克风和摄像头，失败时原本没有任何提示。`room/useRecovery.ts` 在重连后核对一遍，没恢复就重试，仍不行再告诉本人。
+- “结束全部会议”走会议里一直连着的 WebSocket，不通才改用普通请求；所有人收到结束原因后立即退出，不等音视频断开。
+- 网站不开 HTTP/3：路由器只转发网页的 TCP 端口。
 
 ## 端口
 

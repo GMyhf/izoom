@@ -1,7 +1,8 @@
 import { createBlurGuard } from './blur-guard.ts';
+import type { SaverSetting } from './load-guard.ts';
 import {
   AudioPresets, LocalVideoTrack, Room, ScreenSharePresets, VideoPresets,
-  type RoomOptions, type ScreenShareCaptureOptions,
+  type RoomOptions, type ScreenShareCaptureOptions, type TrackPublishOptions,
 } from 'livekit-client';
 
 export interface Prefs {
@@ -14,6 +15,8 @@ export interface Prefs {
   blur: boolean;
   /** 是否在画面上显示字幕 */
   captions: boolean;
+  /** 省电模式 */
+  saver: SaverSetting;
 }
 
 const KEY = 'izoom.prefs';
@@ -21,7 +24,7 @@ const KEY = 'izoom.prefs';
 const BLUR_TRIAL = 'izoom.blur-trial';
 
 export function loadPrefs(): Prefs {
-  const defaults: Prefs = { name: '', mic: true, cam: true, blur: false, captions: true };
+  const defaults: Prefs = { name: '', mic: true, cam: true, blur: false, captions: true, saver: 'auto' };
   try {
     const prefs: Prefs = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
     // 上次开虚化时页面没走完就没了，多半是卡死后被强行关掉：别再自动打开
@@ -41,16 +44,16 @@ export function savePrefs(prefs: Prefs): void {
   }
 }
 
-export function createRoom(prefs: Prefs): Room {
+export function createRoom(prefs: Prefs, saving: boolean): Room {
   const options: RoomOptions = {
     // 按画面实际显示大小订阅清晰度，看不见的不拉流；没人看的档位也不上传
     adaptiveStream: { pixelDensity: 1 },
     dynacast: true,
     audioCaptureDefaults: { deviceId: prefs.micId, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    videoCaptureDefaults: { deviceId: prefs.camId, resolution: VideoPresets.h720.resolution },
+    videoCaptureDefaults: { deviceId: prefs.camId, resolution: saving ? { ...VideoPresets.h360.resolution, frameRate: 15 } : VideoPresets.h720.resolution },
     audioOutput: prefs.speakerId ? { deviceId: prefs.speakerId } : undefined,
     publishDefaults: {
-      simulcast: true,
+      simulcast: !saving,
       videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
       audioPreset: AudioPresets.speech,
       dtx: true,
@@ -71,6 +74,10 @@ export const screenShareOptions: ScreenShareCaptureOptions = {
   contentHint: 'detail',
   resolution: ScreenSharePresets.h1080fps15.resolution,
 };
+
+/** 省电时共享的画面仍是 1080p，保证文字清楚，只降帧率 */
+export const saverShareCapture: ScreenShareCaptureOptions = { ...screenShareOptions, resolution: { width: 1920, height: 1080, frameRate: 5 } };
+export const saverSharePublish: TrackPublishOptions = { simulcast: false, screenShareEncoding: { maxBitrate: 1_000_000, maxFramerate: 5 } };
 
 export const canShareScreen = () => typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 export const canPickSpeaker = () => 'setSinkId' in HTMLMediaElement.prototype;

@@ -18,7 +18,8 @@ const SETTLE = 25_000;
 
 const text = { type: 'string' };
 const nullable = { type: ['string', 'null'] };
-const list = (items: object) => ({ type: 'array', items });
+/** 每个列表都设上限：没有上限时，模型可能一直往里加重复的条目 */
+const list = (items: object, maxItems = 20) => ({ type: 'array', items, maxItems });
 const object = (properties: Record<string, object>) => ({ type: 'object', required: Object.keys(properties), properties });
 const TODOS = list(object({ task: text, owner: nullable, due: nullable }));
 
@@ -76,6 +77,8 @@ export function similar(a: string, b: string): boolean {
   const shared = [...x].filter((g) => y.has(g)).length;
   return shared / Math.min(x.size, y.size) > 0.8;
 }
+/** 模型有时把“没有”写成文字 */
+const missing = (s: string | null) => !s || /^(null|none|无|未知|未说明|没说明)$/i.test(s.trim());
 function unique<T>(items: T[], key: (item: T) => string): T[] {
   const kept: T[] = [];
   for (const item of items) if (normalized(key(item)) && !kept.some((k) => similar(key(k), key(item)))) kept.push(item);
@@ -91,7 +94,7 @@ export async function draftMinutes(llm: Llm, lines: LineRow[], { title, glossary
   const todos: Todo[] = [];
   for (const [i, part] of parts.entries()) {
     const user = `${context}${parts.length > 1 ? `这是文字稿的第 ${i + 1} 部分，共 ${parts.length} 部分。\n` : ''}文字稿：\n${part}`;
-    topics.push(...(await llm.ask<{ topics: Topic[] }>(TOPICS, user, object({ topics: list(object({ title: text, points: list(text) })) }))).topics);
+    topics.push(...(await llm.ask<{ topics: Topic[] }>(TOPICS, user, object({ topics: list(object({ title: text, points: list(text, 12) }), 8) }))).topics);
     const found = await llm.ask<{ decisions: string[]; todos: Todo[] }>(ACTIONS, user, object({
       decisions: list(text), todos: TODOS,
     }));
@@ -103,7 +106,9 @@ export async function draftMinutes(llm: Llm, lines: LineRow[], { title, glossary
 
   // 相邻两段讲的是同一议题时合并
   const merged: Topic[] = [];
-  for (const topic of topics) {
+  for (const raw of topics) {
+    // 各段分别编号，合在一起会重复
+    const topic = { ...raw, title: raw.title.replace(/^\s*(\d+|[一二三四五六七八九十]+)[.、．]\s*/, '') };
     const same = merged.find((t) => similar(t.title, topic.title));
     if (same) same.points.push(...topic.points);
     else merged.push({ title: topic.title, points: [...topic.points] });
@@ -116,8 +121,8 @@ export async function draftMinutes(llm: Llm, lines: LineRow[], { title, glossary
     todos: unique(todos, (t) => t.task).map((t) => ({
       task: t.task,
       // 模型偶尔会编出不存在的负责人和期限，文字稿里找不到的就去掉
-      owner: t.owner && source.includes(t.owner) ? t.owner : null,
-      due: t.due && [...normalized(t.due)].every((c) => source.includes(c)) ? t.due : null,
+      owner: !missing(t.owner) && source.includes(t.owner!) ? t.owner : null,
+      due: !missing(t.due) && [...normalized(t.due!)].every((c) => source.includes(c)) ? t.due : null,
     })),
   };
   const outline = [...draft.topics.flatMap((t) => [t.title, ...t.points.map((p) => `- ${p}`)]), '决议：', ...draft.decisions.map((d) => `- ${d}`)].join('\n');

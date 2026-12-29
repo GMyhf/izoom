@@ -178,29 +178,37 @@ test('会议记录：只有主持人能看能改', async () => {
 });
 
 test('纪要内容：长文字稿分段处理并去重，编造的负责人和期限会去掉', async () => {
-  const lines = Array.from({ length: 40 }, (_, i) => line(i % 2 ? '小明' : '王老师', `第${i}句，${'内容'.repeat(100)}这周五交。`));
+  const lines = Array.from({ length: 40 }, (_, i) => line(i % 2 ? '小明' : '王老师', `第${i}句null，${'内容'.repeat(100)}这周五交。`));
   assert.ok(chunks(lines).length >= 2);
   assert.ok(chunks(lines).every((c) => c.length < 6000));
   assert.equal(chunks([line('甲', '一。'), line('甲', '二。'), line('乙', '三。')])[0], '甲：一。二。\n乙：三。\n');
   assert.deepEqual([similar('发送监考名单', '发送监考名单。'), similar('约文印室', '改完作业')], [true, false]);
 
   llm.answers = answer({
-    topics: [{ title: '考试安排', points: ['一月八号考试。'] }],
+    topics: [{ title: '1. 考试安排', points: ['一月八号考试。'] }],
     decisions: ['一月八号考试'],
-    todos: [{ task: '交作业', owner: '小明', due: '这周五' }, { task: '订会议室', owner: '张三', due: '明年' }],
+    todos: [{ task: '交作业', owner: '小明', due: '这周五' }, { task: '订会议室', owner: '张三', due: '明年' }, { task: '发通知', owner: 'null', due: 'null' }],
   });
   const draft = await draftMinutes(llm, lines, { title: '周会', glossary: '' });
   assert.deepEqual(draft.topics, [{ title: '考试安排', points: ['一月八号考试。'] }]);
   assert.equal(draft.decisions.length, 1);
-  assert.deepEqual(draft.todos, [{ task: '交作业', owner: '小明', due: '这周五' }, { task: '订会议室', owner: null, due: null }]);
+  assert.deepEqual(draft.todos, [{ task: '交作业', owner: '小明', due: '这周五' }, { task: '订会议室', owner: null, due: null }, { task: '发通知', owner: null, due: null }]);
   const markdown = toMarkdown(draft, { title: '周会\n# 注入', startedAt: 0, speakers: ['王老师', '小明'] });
   assert.match(markdown, /^# 周会 # 注入\n/);
   assert.match(markdown, /- \[ \] 交作业（负责人：小明，期限：这周五）\n- \[ \] 订会议室\n/);
 });
 
-test('Ollama 接口：拼接流式回答；没有模型、回答截断都有明确说明', async () => {
-  let reply: { status: number; lines: object[] } = { status: 200, lines: [] };
-  const server = createServer((_request, response) => {
+test('Ollama 接口：拼接流式回答；停不下来时换参数重问；没有模型时明确说明', async () => {
+  type Reply = { status: number; lines: object[] };
+  const good: Reply = { status: 200, lines: [{ message: { content: '{"a":' } }, { message: { content: '"中文"}' } }, { done: true, done_reason: 'stop' }] };
+  const endless: Reply = { status: 200, lines: [{ message: { content: '{"a":' } }, { done: true, done_reason: 'length' }] };
+  let replies: Reply[] = [];
+  const asked: { num_predict: number; temperature: number }[] = [];
+  const server = createServer(async (request, response) => {
+    let sent = '';
+    for await (const chunk of request) sent += chunk;
+    asked.push(JSON.parse(sent).options);
+    const reply = replies.shift()!;
     response.writeHead(reply.status);
     // 故意从一行中间断开，检验拼接
     const body = reply.lines.map((l) => `${JSON.stringify(l)}\n`).join('');
@@ -208,11 +216,17 @@ test('Ollama 接口：拼接流式回答；没有模型、回答截断都有明�
     setTimeout(() => response.end(body.slice(25)), 20);
   }).listen(0);
   const model = createOllama(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'm');
-  reply = { status: 200, lines: [{ message: { content: '{"a":' } }, { message: { content: '"中文"}' } }, { done: true, done_reason: 'stop' }] };
+  replies = [good];
   assert.deepEqual(await model.ask('', '', {}), { a: '中文' });
-  reply = { status: 200, lines: [{ message: { content: '{"a":' } }, { done: true, done_reason: 'length' }] };
+  replies = [endless, endless, good];
+  assert.deepEqual(await model.ask('', '', {}), { a: '中文' });
+  const [, first, second, third] = asked;
+  assert.ok(first.num_predict > 0 && first.temperature < second.temperature && second.temperature < third.temperature);
+  // 一直这样就放弃，不会无限重问
+  replies = [endless, endless, endless];
   await assert.rejects(model.ask('', '', {}), /不完整/);
-  reply = { status: 404, lines: [] };
+  assert.equal(asked.length, 7);
+  replies = [{ status: 404, lines: [] }];
   await assert.rejects(model.ask('', '', {}), /没有模型 m/);
   server.close();
   await assert.rejects(createOllama('http://127.0.0.1:1', 'm').ask('', '', {}), /连不上/);

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { enter, expectPlaying, guestJoin, hostMeeting, login, newPage, tile } from './helpers.ts';
 
 test('双人会议：互相看到画面、听到声音，静音和关摄像头能同步', async ({ browser }) => {
@@ -65,6 +65,45 @@ test('主持人未到时等待，到场后自动进入；结束会议后全员�
   await expect(guest.getByRole('heading', { name: '会议已结束' })).toBeVisible();
 });
 
+test('网页请求卡住时也能结束会议；两条路都不通时明确提示，可以再点', async ({ browser }) => {
+  // 模拟开了很久的页面：新请求发出去一直没有回应
+  const stuck = async (page: Page) => {
+    let calls = 0;
+    await page.route('**/api/meetings/*/end', () => { calls++; });
+    return () => calls;
+  };
+  const end = async (page: Page) => {
+    await page.getByRole('button', { name: '结束', exact: true }).click();
+    await page.getByRole('button', { name: '结束全部会议' }).click();
+  };
+  const first = async () => {
+    const { host, link } = await hostMeeting(browser);
+    const guest = await guestJoin(browser, link, '小明');
+    const calls = await stuck(host);
+    await end(host);
+    await Promise.all([host, guest].map((page) => expect(page.getByText('主持人已结束会议')).toBeVisible({ timeout: 5000 })));
+    expect(calls()).toBe(0);
+  };
+  const second = async () => {
+    const host = await newPage(browser);
+    // 会议连接也卡住：指令发出后没有回执
+    let block = true;
+    await host.routeWebSocket('**/api/ws', (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((data) => { if (!(block && String(data).includes('"type":"end"'))) server.send(data); });
+    });
+    await hostMeeting(browser, host);
+    await stuck(host);
+    await end(host);
+    await expect(host.getByRole('button', { name: '正在结束…' })).toBeDisabled();
+    await expect(host.getByText('没能结束会议，请再点一次')).toBeVisible({ timeout: 20_000 });
+    block = false;
+    await host.getByRole('button', { name: '结束全部会议' }).click();
+    await expect(host.getByText('主持人已结束会议')).toBeVisible();
+  };
+  await Promise.all([first(), second()]);
+});
+
 test('屏幕共享：对方自动切到共享画面，停止后恢复', async ({ browser }) => {
   const { host, link } = await hostMeeting(browser);
   const guest = await guestJoin(browser, link, '小明');
@@ -100,6 +139,62 @@ test('刷新后沿用原身份；断网后自动恢复；离开后可重新加�
   await guest.getByRole('button', { name: '重新加入' }).click();
   await guest.getByRole('button', { name: '加入会议' }).click();
   await expect(host.getByTestId('tile')).toHaveCount(2);
+});
+
+test('点共享时信令卡住、整个重连：摄像头第一次打不开也会自动恢复，一直打不开会提示', async ({ browser }) => {
+  test.setTimeout(160_000);
+  const { host, link } = await hostMeeting(browser);
+  const guest = await newPage(browser);
+  // 让摄像头按需失败，模拟重连时设备还没释放
+  await guest.addInitScript(() => {
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const w = window as unknown as { failCamera?: number };
+      if (constraints?.video && (w.failCamera ?? 0) > 0) {
+        w.failCamera!--;
+        throw new DOMException('Could not start video source', 'NotReadableError');
+      }
+      return original(constraints);
+    };
+  });
+  // 接管信令连接，可以让它“卡住”：连着但收发不到东西，和弱网时一样
+  let stuck = false;
+  await guest.routeWebSocket(/\/rtc/, (socket) => {
+    stuck = false;
+    const server = socket.connectToServer();
+    let mine = false;
+    socket.onMessage((m) => { mine ||= stuck; if (!mine) server.send(m); });
+    server.onMessage((m) => { mine ||= stuck; if (!mine) socket.send(m); });
+  });
+  await guest.goto(link);
+  await enter(guest, '小明');
+  await expect(guest.getByTestId('room')).toBeVisible({ timeout: 25_000 });
+  await expectPlaying(host, tile('小明'));
+
+  const share = guest.locator('.controls').getByRole('button', { name: '共享屏幕' });
+  // 点共享的同时信令卡住：协商超时后客户端会放弃续连，整个重来
+  const cut = async (failures: number) => {
+    await guest.evaluate((n) => { (window as unknown as { failCamera: number }).failCamera = n; }, failures);
+    stuck = true;
+    await share.click();
+    await expect.poll(() => guest.evaluate(() => (window as unknown as { failCamera: number }).failCamera), { timeout: 45_000 }).toBeLessThan(failures);
+  };
+  await cut(1);
+  await expect(guest.locator('.controls').getByRole('button', { name: '停止视频' })).toBeVisible({ timeout: 20_000 });
+  await expectPlaying(host, tile('小明'));
+  await expect(guest.locator('.toast', { hasText: '没有恢复' })).toHaveCount(0);
+
+  // 重连后共享通常也会恢复，先停掉再来一次
+  const stop = guest.locator('.controls').getByRole('button', { name: '停止共享' });
+  await expect(share.or(stop)).toBeEnabled({ timeout: 30_000 });
+  if (await stop.isVisible()) await stop.click();
+  await expect(share).toBeEnabled();
+  await cut(99);
+  await expect(guest.locator('.toast', { hasText: '摄像头没有恢复' })).toBeVisible({ timeout: 30_000 });
+  await expect(guest.locator('.controls').getByRole('button', { name: '开启视频' })).toBeVisible();
+  await guest.evaluate(() => { (window as unknown as { failCamera: number }).failCamera = 0; });
+  await guest.locator('.controls').getByRole('button', { name: '开启视频' }).click();
+  await expectPlaying(host, tile('小明'));
 });
 
 test('手机屏幕、演讲者视图和背景虚化', async ({ browser }) => {

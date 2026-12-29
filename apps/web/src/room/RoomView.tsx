@@ -1,12 +1,15 @@
 import { RoomAudioRenderer, RoomContext, useConnectionState, useLocalParticipant, useParticipants, useRemoteParticipants } from '@livekit/components-react';
 import { ConnectionState, ParticipantEvent, RoomEvent, Track, type LocalVideoTrack, type Room, type TrackPublication } from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { formatMeetingNumber, isManager, REACTIONS, type Command, type JoinResponse } from '@izoom/shared';
-import { api, errorText, watchLink } from '../api.ts';
+import { CLOSE, formatMeetingNumber, isManager, REACTIONS, type Command, type JoinResponse } from '@izoom/shared';
+import { api, errorText, RequestError, watchLink } from '../api.ts';
 import { CopyButton, inviteText } from '../Home.tsx';
 import { BoardIcon, CamIcon, CamOffIcon, CaptionIcon, CaretIcon, ChatIcon, CloseIcon, GridIcon, InviteIcon, LeaveIcon, MicIcon, MicOffIcon, PeopleIcon, PollIcon, ReactIcon, QuestionIcon, RecordIcon, ShareIcon, SpeakerViewIcon } from '../icons.tsx';
 import type { MeetingLink } from '../link.ts';
-import { applyBlur, BLUR_TOO_SLOW, blurEvents, canPickSpeaker, canShareScreen, deviceErrorText, screenShareOptions, type Prefs } from '../media.ts';
+import type { SaverSetting } from '../load-guard.ts';
+import {
+  applyBlur, BLUR_TOO_SLOW, blurEvents, canPickSpeaker, canShareScreen, deviceErrorText, saverShareCapture, saverSharePublish, screenShareOptions, type Prefs,
+} from '../media.ts';
 import { Captions, CaptionSettings } from './Captions.tsx';
 import { Chat } from './Chat.tsx';
 import { Breakout, useCountdown } from './Breakout.tsx';
@@ -16,6 +19,8 @@ import { People } from './People.tsx';
 import { Polls } from './Polls.tsx';
 import { Questions } from './Questions.tsx';
 import { Stage, type View } from './Stage.tsx';
+import { useRecovery, type Wanted } from './useRecovery.ts';
+import { useSaver } from './useSaver.ts';
 
 interface Props {
   room: Room;
@@ -25,7 +30,8 @@ interface Props {
   prefs: Prefs;
   onPrefs: (change: Partial<Prefs>) => void;
   /** 记录当前开关，断线重进后照此恢复 */
-  onDeviceState: (change: { mic?: boolean; cam?: boolean; blur?: boolean }) => void;
+  onDeviceState: (change: Partial<Wanted>) => void;
+  deviceState: () => Wanted;
 }
 
 export function RoomView(props: Props) {
@@ -40,7 +46,7 @@ export function RoomView(props: Props) {
 type Panel = 'people' | 'chat' | 'questions' | 'polls' | 'breakout';
 const PANEL_TITLE: Record<Panel, string> = { people: '参会者', chat: '聊天', questions: '提问', polls: '投票', breakout: '分组讨论' };
 
-function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceState }: Props) {
+function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceState, deviceState }: Props) {
   const [view, setView] = useState<View>('gallery');
   const [panel, setPanel] = useState<Panel | null>(null);
   const [menu, setMenu] = useState<'mic' | 'cam' | 'invite' | 'react' | 'record' | 'captions' | 'collab' | 'leave' | null>(null);
@@ -175,21 +181,37 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
     if (old.share && !rights.share) notify('主持人已关闭参会者共享屏幕');
   }, [rights.speak, rights.share]);
 
+  const saving = useSaver(room, prefs.saver, sharing, () => notify('电脑有些吃力，已开启省电模式：画面质量降低，优先保证声音。可在视频设置里更改'));
+  const blur = prefs.blur && !saving;
+  useEffect(() => {
+    if (!saving) return;
+    onDeviceState({ blur: false });
+    const track = me.getTrackPublication(Track.Source.Camera)?.videoTrack as LocalVideoTrack | undefined;
+    if (track?.getProcessor()) void applyBlur(track, false).catch(() => {});
+  }, [saving, me]);
+
   const toggleCam = useCallback(() => run('cam', '摄像头', async () => {
     const on = !me.isCameraEnabled;
     acting.current.cam = true;
     const publication = await me.setCameraEnabled(on).finally(() => { acting.current.cam = false; });
     onDeviceState({ cam: on });
     const track = publication?.videoTrack as LocalVideoTrack | undefined;
-    if (on && track) await applyBlur(track, prefs.blur).catch((e) => notify(errorText(e)));
-  }), [me, run, prefs.blur]);
+    if (on && track) await applyBlur(track, blur).catch((e) => notify(errorText(e)));
+  }), [me, run, blur]);
+
+  useRecovery(room, deviceState, (kind) => onDeviceState({ [kind]: false }), notify);
 
   const toggleShare = () => run('share', '屏幕共享', async () => {
     try {
-      await me.setScreenShareEnabled(!sharing, screenShareOptions);
+      await (saving ? me.setScreenShareEnabled(!sharing, saverShareCapture, saverSharePublish) : me.setScreenShareEnabled(!sharing, screenShareOptions));
     } catch (error) {
       // 在选择窗口点了取消，不算出错
-      if (!(error instanceof Error && error.name === 'NotAllowedError')) throw error;
+      if (error instanceof Error && error.name === 'NotAllowedError') return;
+      // 选好了窗口却没能发布，几乎都是正赶上网络中断
+      if (room.state !== ConnectionState.Connected || /timed out|timeout|negotiation|publish/i.test(String(error))) {
+        return notify('网络不稳，没能开始共享，请稍后再点一次');
+      }
+      throw error;
     }
   });
 
@@ -250,11 +272,21 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
     };
   }, []);
 
+  // 成功后由 MeetingPage 收到“会议已结束”并退出，这里只管失败的情况
+  const [ending, setEnding] = useState(false);
   const endForAll = async () => {
+    setEnding(true);
     try {
-      await api.endMeeting(info.meetingId!);
-    } catch (error) {
-      notify(errorText(error));
+      await link.send({ type: 'end' }, 5000);
+    } catch {
+      // 会议连接随会议一起断开，说明已经结束
+      if (link.closeCode === CLOSE.ended) return;
+      try {
+        await api.endMeeting(info.meetingId!, AbortSignal.timeout(8000));
+      } catch (error) {
+        setEnding(false);
+        notify(`没能结束会议，请再点一次（${error instanceof RequestError ? error.message : '服务器没有回应'}）`);
+      }
     }
   };
   const toggleMenu = (name: NonNullable<typeof menu>) => setMenu((old) => (old === name ? null : name));
@@ -341,7 +373,14 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
           {menu === 'cam' && (
             <div className="menu">
               <DeviceList title="摄像头" kind="videoinput" room={room} onPick={pickDevice} />
-              <label className="check"><input type="checkbox" checked={prefs.blur} onChange={(e) => void toggleBlur(e.target.checked)} />虚化背景</label>
+              <label className="check"><input type="checkbox" checked={blur} disabled={saving} onChange={(e) => void toggleBlur(e.target.checked)} />虚化背景{saving && '（省电模式下不可用）'}</label>
+              <label>省电模式{saving && '（现在开着）'}
+                <select value={prefs.saver} onChange={(e) => onPrefs({ saver: e.target.value as SaverSetting })}>
+                  <option value="auto">自动，电脑吃力时开启</option>
+                  <option value="on">始终开启</option>
+                  <option value="off">不使用</option>
+                </select>
+              </label>
             </div>
           )}
         </div>
@@ -401,7 +440,7 @@ function Meeting({ room, link, info, initialNotices, prefs, onPrefs, onDeviceSta
           <button className="leave" aria-expanded={menu === 'leave'} onClick={() => (info.role === 'host' ? toggleMenu('leave') : void room.disconnect())}><LeaveIcon /><span>{info.role === 'host' ? '结束' : '离开'}</span></button>
           {menu === 'leave' && (
             <div className="menu right">
-              <button className="danger" onClick={endForAll}>结束全部会议</button>
+              <button className="danger" disabled={ending} onClick={endForAll}>{ending ? '正在结束…' : '结束全部会议'}</button>
               <button onClick={() => void room.disconnect()}>只有我离开</button>
             </div>
           )}

@@ -2,6 +2,7 @@
 name = "izoom-captions"
 version = "0.1.0"
 description = "会议实时字幕：订阅 LiveKit 音轨，本地 Whisper 转写"
+license = "MIT"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "aiohttp>=3.10",

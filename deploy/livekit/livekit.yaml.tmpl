@@ -1,0 +1,28 @@
+# 由 deploy/scripts/render.py 用 .env 渲染到 data/etc/，成品含密钥，不进仓库
+port: ${LIVEKIT_PORT}
+bind_addresses: [${LIVEKIT_BIND}]
+rtc:
+  # 所有 UDP 媒体走一个端口，路由器只需转发一条
+  udp_port: ${LIVEKIT_UDP_PORT}
+  tcp_port: ${LIVEKIT_TCP_PORT}
+  # 对外公布公网地址，同时保留内网地址，供同网段用户和录制容器使用
+  use_external_ip: false
+  node_ip: ${PUBLIC_IP}
+  advertise_internal_ip: true
+  # 客户端靠它得知自己的公网地址；默认是 Google 的，国内不一定连得上
+  stun_servers: ["stun.cloudflare.com:3478", "stun.miwifi.com:3478"]
+redis:
+  address: 127.0.0.1:${REDIS_PORT}
+  password: ${REDIS_PASSWORD}
+keys:
+  ${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}
+room:
+  # 房间只能由后端创建，拿到令牌也不能自行开房
+  auto_create: false
+  empty_timeout: 300
+  departure_timeout: 20
+webhook:
+  api_key: ${LIVEKIT_API_KEY}
+  urls: ["http://127.0.0.1:${SERVER_PORT}/api/livekit/webhook"]
+logging:
+  level: info

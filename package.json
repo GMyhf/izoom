@@ -1,0 +1,28 @@
+{
+  "name": "izoom",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev -w apps/server",
+    "dev:web": "npm run dev -w apps/web",
+    "build": "npm run build -w apps/web",
+    "typecheck": "tsc -p apps/server & tsc -p apps/web & wait",
+    "test": "npm test -w apps/server && npm test -w apps/web",
+    "e2e": "playwright test -c tests/e2e/playwright.config.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "lodash-es": "^4.17.24",
+    "nanoid": "^3.3.18"
+  }
+}

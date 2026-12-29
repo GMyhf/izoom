@@ -1,0 +1,89 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni ${SITE_HOST}
+	storage file_system ${ROOT}/data/caddy
+	# 不用 HTTP/3：路由器只转发网页的 TCP 端口，走 UDP 的请求会先卡住再退回
+	servers {
+		protocols h1 h2
+	}
+}
+
+# 最后的 https://:端口 接受任何地址：通过 Tailscale 共享过来的人，看到的 IP 可能和这里的不同
+${SITE_ADDRESSES} {
+	bind ${SITE_BIND}
+	# 测试期用自签证书；拿到正式域名后改为 DNS 验证申请
+	# 默认 12 小时一换，换一次浏览器里点过的信任就作废，开着的会议页也连不回来，所以签一年
+	tls {
+		issuer internal {
+			lifetime 8760h
+			sign_with_root
+		}
+	}
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' wss://{http.request.hostport}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		-Server
+	}
+
+	# LiveKit 的事件回调只走本机，不对外
+	handle /api/livekit/* {
+		respond 404
+	}
+	# 字幕进程用的内部接口，同样只走本机
+	handle /api/internal/* {
+		respond 404
+	}
+	handle /api/* {
+		reverse_proxy 127.0.0.1:${SERVER_PORT} {
+			# 录像文件：后端核对权限后给出文件名，由 Caddy 发送，支持拖动进度
+			@accel header X-Accel-Redirect *
+			handle_response @accel {
+				root * ${ROOT}/data/recordings
+				rewrite * {rp.header.X-Accel-Redirect}
+				header Content-Disposition {rp.header.Content-Disposition}
+				header Cache-Control "private, no-store"
+				file_server
+			}
+		}
+	}
+	# 直播切片：地址里有不可猜测的钥匙，只有拿到播放列表的观众知道。播放列表由后端验证后发放，不从这里取
+	handle_path /live/* {
+		@segment path_regexp ^/[\w-]+/\d+p_\d+\.ts$$
+		handle @segment {
+			root * ${ROOT}/data/live
+			header Cache-Control "public, max-age=60, immutable"
+			file_server
+		}
+		respond 404
+	}
+	# 会议信令；LiveKit 的管理接口（/twirp）不转发
+	handle /rtc* {
+		reverse_proxy 127.0.0.1:${LIVEKIT_PORT}
+	}
+	handle {
+		root * ${ROOT}/apps/web/dist
+		@immutable path /assets/*
+		header @immutable Cache-Control "public, max-age=31536000, immutable"
+		@page not path /assets/* /segmenter/*
+		header @page Cache-Control no-cache
+		@segmenter path /segmenter/*
+		header @segmenter Cache-Control "public, max-age=604800"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# 只给本机的录制容器打开合成页面；容器通过 host.docker.internal 访问到这里
+http://:${RECORDER_PORT} {
+	bind 127.0.0.1
+	# 合成页凭一次性钥匙接收白板、批注和表情
+	reverse_proxy /api/ws 127.0.0.1:${SERVER_PORT}
+	root * ${ROOT}/apps/web/dist
+	file_server
+}

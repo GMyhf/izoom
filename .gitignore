@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+.env
+.env.*
+!.env.example
+data/
+*.log
+test-results/
+playwright-report/
+apps/web/public/segmenter/wasm/
+apps/web/public/board/
